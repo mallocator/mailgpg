@@ -22,30 +22,29 @@ Apple Mail on iOS has no MailKit extension support, so this is macOS only.
 
 ## Install
 
-```bash
-brew install --cask mallocator/mailgpg/mailgpg
-```
-
-The cask installs the app and pulls in GnuPG and pinentry-mac. It needs
-Homebrew 6.0.16 or later. Then open MailGPG.app once, after every install or
-upgrade: it starts the background helper and registers it as a login item. If
-macOS asks, allow it in System Settings → General → Login Items.
+There are no prebuilt releases or Homebrew cask: build it yourself. That needs
+Xcode and an Apple Developer account; [SETUP.md](SETUP.md) walks through it, and
+`./build.sh` builds, signs and installs `/Applications/MailGPG.app`.
 
 ```bash
-open /Applications/MailGPG.app
+./build.sh
 ```
 
-`brew uninstall --cask mailgpg` stops the helper and deletes the app. A
-MailGPG entry can stay under Login Items until macOS notices the app is gone;
-with the app deleted it starts nothing. `brew uninstall --zap --cask mailgpg`
-also deletes the settings and pinned keys MailGPG keeps in `~/Library`; your
-GnuPG keyring stays.
-
-To build it yourself instead, see [SETUP.md](SETUP.md) — it needs Xcode and an
-Apple Developer account, and `./build.sh` does the rest.
+It opens the app at the end, which starts the background helper and registers
+it as a login item. If macOS asks, allow it in System Settings → General →
+Login Items.
 
 Then enable it: **Mail → Settings → Extensions → MailGPG**. Quit Mail first if
 it was already running, or it won't see the newly installed extension.
+
+To uninstall, stop the helper and delete the app. A MailGPG entry can stay
+under Login Items until macOS notices the app is gone; with the app deleted it
+starts nothing. Your GnuPG keyring stays.
+
+```bash
+launchctl bootout gui/$(id -u)/net.pyxzl.mailgpg
+rm -rf /Applications/MailGPG.app
+```
 
 ## Getting your key in
 
@@ -226,7 +225,8 @@ and never handles your private key or passphrase — gpg-agent does.
 
 The pipeline in `.github/workflows/release.yml` builds, signs with Developer ID,
 notarizes, staples, publishes a GitHub release and updates the Homebrew tap.
-Push a tag:
+It is not set up for this fork (no signing secrets, no tap repository), so tags
+publish nothing. Once it is, push a tag:
 
 ```bash
 git tag v1.0.0 && git push origin v1.0.0
