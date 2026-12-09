@@ -1,3 +1,12 @@
 {
-  "preCommit": [{ "run": "swiftlint lint --quiet", "paths": ["*.swift", ".swiftlint.yml"] }]
+  "preCommit": [
+    { "run": "swiftlint lint --quiet", "paths": ["*.swift", ".swiftlint.yml"] },
+    { "run": "jscpd --silent", "paths": ["*.swift", ".jscpd.json"] }
+  ],
+  "prePush": [
+    {
+      "run": "d=$(mktemp -d); { xcodebuild -scheme MailGPG -derivedDataPath \"$d\" build CODE_SIGNING_ALLOWED=NO > \"$d/build.log\" || { tail -20 \"$d/build.log\"; false; }; } && swiftlint analyze --quiet --compiler-log-path \"$d/build.log\" --baseline .swiftlint-baseline; s=$?; rm -rf \"$d\"; exit $s",
+      "paths": ["*.swift", ".swiftlint.yml", ".swiftlint-baseline"]
+    }
+  ]
 }

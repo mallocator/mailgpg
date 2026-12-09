@@ -4,9 +4,12 @@ The owner's fork of mahaupt/mailgpg: OpenPGP for Apple Mail as a MailKit extensi
 GnuPG over XPC. README.md lists what the fork changes; SETUP.md the remaining fixes and how to test them.
 
 ## Commands
-- Setup once per clone: `brew install gnupg pinentry-mac swiftlint`.
+- Setup once per clone: `brew install gnupg pinentry-mac swiftlint jscpd`.
 - Check (the hook runs it): `swiftlint lint --strict` from the repo root (the nested MailGPGTests config only merges
   from there).
+- Dead code and duplication (gate.json): jscpd per commit (`.jscpd.json`, threshold today's 0.5%); `swiftlint analyze`
+  over a fresh build log per push, against `.swiftlint-baseline`. Both baselines only shrink: lower them after a fix,
+  never to let a finding in.
 - Full suite (CI): `xcodebuild test -project MailGPG.xcodeproj -scheme MailGPG -destination 'platform=macOS'
   CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO`.
 - Build and install on the owner's Mac: `./build.sh` (`--test` runs the tests first and installs only if they

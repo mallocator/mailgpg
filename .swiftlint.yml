@@ -36,5 +36,9 @@ only_rules:
   - superfluous_disable_command
   - blanket_disable_command
   - invalid_swiftlint_command
+# Dead code, for swiftlint analyze only (it needs a compiler log; configs/swift/README.md, Code gates)
+analyzer_rules:
+  - unused_declaration
+  - unused_import
 reporter: relative-path
 strict: true
