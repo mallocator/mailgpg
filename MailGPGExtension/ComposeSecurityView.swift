@@ -9,7 +9,7 @@ import SwiftUI
 
 /// Singleton that owns all per-session states so both ComposeSessionHandler
 /// and MessageSecurityHandler can read the same sign/encrypt toggles.
-final class ComposeStateStore {
+final class ComposeStateStore: @unchecked Sendable {
     static let shared = ComposeStateStore()
 
     private var states: [UUID: ComposeSessionState] = [:]

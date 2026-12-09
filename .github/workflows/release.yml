@@ -17,7 +17,7 @@ jobs:
         uses: actions/checkout@v7
 
       # ── Xcode ────────────────────────────────────────────────────────────────
-      # The project's settings (default MainActor isolation, approachable
+      # The project's settings (Swift 6 language mode, approachable
       # concurrency) need Xcode 26 or later; 27.2 is the version it was last upgraded to
       # (runner label xcode-27: macOS 27 with Xcode 27).
       - name: Select Xcode

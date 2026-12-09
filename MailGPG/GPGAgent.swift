@@ -35,7 +35,8 @@ struct GPGAgent {
     /// Call this before any GPG operation that may need a passphrase or card PIN
     /// so the agent socket exists before GPG tries to connect to it.
     private static let launchLock = NSLock()
-    private static var lastLaunch: Date?
+    /// Guarded by `launchLock`.
+    nonisolated(unsafe) private static var lastLaunch: Date?
     /// How long a successful launch is trusted before checking again.
     private static let launchTrustWindow: TimeInterval = 60
 

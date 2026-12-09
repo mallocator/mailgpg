@@ -61,7 +61,8 @@ final class XPCReplyTests: XCTestCase {
         let done = expectation(description: "call finished")
         let lock = NSLock()
         nonisolated(unsafe) var result: Result<String, Error>?
-        let connection = connection!
+        // NSXPCConnection is thread-safe; the SDK does not mark it Sendable.
+        nonisolated(unsafe) let connection = connection!
         Task.detached {
             let outcome: Result<String, Error>
             do {

@@ -16,7 +16,8 @@ private let log = Logger(subsystem: "net.pyxzl.mailgpg", category: "actions")
 /// files elsewhere, or that arrived before the extension was installed is never
 /// offered here. For Autocrypt that is the right scope anyway — you want keys
 /// from mail people send you.
-class MessageActionHandler: NSObject, MEMessageActionHandler {
+/// Holds no state, so one instance serves every thread Mail calls it from.
+final class MessageActionHandler: NSObject, MEMessageActionHandler, @unchecked Sendable {
 
     static let shared = MessageActionHandler()
 

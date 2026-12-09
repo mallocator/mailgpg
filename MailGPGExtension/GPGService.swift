@@ -310,7 +310,8 @@ actor GPGService {
 
     // MARK: - Default signing key (UserDefaults, no XPC needed)
 
-    private static let defaults = UserDefaults(suiteName: "group.net.pyxzl.mailgpg")
+    /// UserDefaults is thread-safe; the SDK does not mark it Sendable.
+    nonisolated(unsafe) private static let defaults = UserDefaults(suiteName: "group.net.pyxzl.mailgpg")
 
     func getDefaultSigningKey() -> String? {
         Self.defaults?.string(forKey: "defaultSigningKeyFingerprint")

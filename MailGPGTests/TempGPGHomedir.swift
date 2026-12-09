@@ -141,8 +141,9 @@ final class TempGPGHomedir {
         }
 
         // Read stdout and stderr concurrently to prevent pipe-buffer deadlock.
-        var stdout  = Data()
-        var errData = Data()
+        // Each is written by one reader; group.wait() orders the reads after both.
+        nonisolated(unsafe) var stdout  = Data()
+        nonisolated(unsafe) var errData = Data()
         let group   = DispatchGroup()
         group.enter()
         DispatchQueue.global().async {

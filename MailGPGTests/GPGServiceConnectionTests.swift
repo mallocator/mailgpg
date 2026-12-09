@@ -84,8 +84,11 @@ final class GPGServiceConnectionTests: XCTestCase {
     }
 
     private func ping() async throws -> String {
-        let client = client!
-        return try await Task.detached {
+        try await Self.ping(client!)
+    }
+
+    private static func ping(_ client: GPGServiceConnection) async throws -> String {
+        try await Task.detached {
             try await withXPCReply(proxy: client.proxy(onError:)) { proxy, relay in
                 proxy.ping { version, error in
                     if let error { relay.resume(throwing: error); return }
@@ -120,10 +123,11 @@ final class GPGServiceConnectionTests: XCTestCase {
     /// app unavailable.
     func testFailedCallsKeepTheConnection() async throws {
         start(hostDies: true)
+        let client = client!
         let failures = await withTaskGroup(of: Int?.self) { group in
             for _ in 0..<3 {
                 group.addTask {
-                    do { _ = try await self.ping(); return nil } catch { return (error as NSError).code }
+                    do { _ = try await Self.ping(client); return nil } catch { return (error as NSError).code }
                 }
             }
             return await group.reduce(into: []) { $0.append($1) }

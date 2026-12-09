@@ -5,6 +5,7 @@ import AppKit
 import SwiftUI
 import os
 
+@MainActor
 class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Kept alive for the entire lifetime of the app.

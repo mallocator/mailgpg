@@ -7,7 +7,13 @@ import os
 
 private let log = Logger(subsystem: "net.pyxzl.mailgpg", category: "encode")
 
-class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
+/// MailKit marks `MEMessageSecurityHandler` main-actor, but calls the encoder
+/// and decoder methods it inherits from any thread, several at once. So the
+/// type opts out of the protocol's isolation and only the view controllers are
+/// main-actor: Swift 6 checks a main-actor method's thread at runtime, and that
+/// check would crash Mail on the first message it indexes. State lives behind
+/// `cacheLock` and in the thread-safe `DecodeCache`.
+nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandler, @unchecked Sendable {
 
     static let shared = MessageSecurityHandler()
 
@@ -81,7 +87,7 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
 
     // MARK: - Encoding (outgoing)
 
-    func getEncodingStatus(for message: MEMessage, composeContext: MEComposeContext, completionHandler: @escaping (MEOutgoingMessageEncodingStatus) -> Void) {
+    func getEncodingStatus(for message: MEMessage, composeContext: MEComposeContext, completionHandler: @escaping @Sendable (MEOutgoingMessageEncodingStatus) -> Void) {
         let policy = self.offerPolicy(for: message)
 
         // If we already know whether the host app is reachable, respond immediately.
@@ -189,7 +195,7 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
             securityError: nil, addressesFailingEncryption: [])
     }
 
-    func encode(_ message: MEMessage, composeContext: MEComposeContext, completionHandler: @escaping (MEMessageEncodingResult) -> Void) {
+    func encode(_ message: MEMessage, composeContext: MEComposeContext, completionHandler: @escaping @Sendable (MEMessageEncodingResult) -> Void) {
         let shouldSign    = composeContext.shouldSign
         let shouldEncrypt = composeContext.shouldEncrypt
 
@@ -749,6 +755,7 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
 
     // MARK: - UI
 
+    @MainActor
     func extensionViewController(signers messageSigners: [MEMessageSigner]) -> MEExtensionViewController? {
         // Try to decode the full status from the context Data attached to each signer.
         // (We encode SecurityStatus as JSON context in makeDecodedMessage.)
@@ -764,6 +771,7 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
         return SecurityDetailViewController(status: .signed(signers: signers))
     }
 
+    @MainActor
     func extensionViewController(messageContext context: Data) -> MEExtensionViewController? {
         guard let status = try? JSONDecoder().decode(SecurityStatus.self, from: context) else {
             return SecurityDetailViewController(status: .plain)
@@ -771,6 +779,7 @@ class MessageSecurityHandler: NSObject, MEMessageSecurityHandler {
         return SecurityDetailViewController(status: status)
     }
 
+    @MainActor
     func primaryActionClicked(forMessageContext context: Data, completionHandler: @escaping (MEExtensionViewController?) -> Void) {
         completionHandler(extensionViewController(messageContext: context))
     }

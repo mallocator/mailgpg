@@ -34,7 +34,8 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
         super.init()
     }
 
-    private static let defaults = UserDefaults(suiteName: "group.net.pyxzl.mailgpg")
+    /// UserDefaults is thread-safe; the SDK does not mark it Sendable.
+    nonisolated(unsafe) private static let defaults = UserDefaults(suiteName: "group.net.pyxzl.mailgpg")
 
     static func logNSError(_ error: NSError, prefix: StaticString) {
         log.error("\(prefix, privacy: .public) domain=\(error.domain, privacy: .public) code=\(error.code)")
@@ -136,8 +137,9 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
         // deadlock. Both pipes have ~64 KB buffers; if either fills, GPG blocks.
         // Reading them sequentially can still deadlock when GPG writes to the
         // pipe we're not currently draining. Reading in parallel avoids this.
-        var stdout  = Data()
-        var errData = Data()
+        // Each is written by one reader; group.wait() orders the reads after both.
+        nonisolated(unsafe) var stdout  = Data()
+        nonisolated(unsafe) var errData = Data()
         let group = DispatchGroup()
         group.enter()
         DispatchQueue.global(qos: .userInitiated).async {

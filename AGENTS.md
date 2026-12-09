@@ -25,5 +25,8 @@ GnuPG over XPC. README.md lists what the fork changes; SETUP.md the remaining fi
 - Public repo, self-contained (owner 2026-11-09): configs (.swiftlint.yml) are copies from his standards repo.
 
 ## Rules
+- Swift 6 language mode, every target nonisolated by default: Mail calls the MailKit handlers and XPC calls
+  `GPGServiceImpl` off the main thread, and Swift 6 crashes a main-actor method called there. Mark only UI
+  `@MainActor`; `XPCIsolationTests` calls the real service over XPC.
 - Lenient UTF-8 decodes of headers and armour are deliberate; each `swiftlint:disable:next
   optional_data_string_conversion` says why. Strict decodes everywhere else.
