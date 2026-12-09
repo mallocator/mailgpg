@@ -21,7 +21,7 @@ git push origin v1.0.0
 ```
 
 The pipeline will:
-1. Build + archive with Xcode 26.6
+1. Build + archive with Xcode 27.2
 2. Sign with Developer ID
 3. Notarize + staple the app
 4. Package it as a DMG, then notarize + staple the DMG

@@ -8,7 +8,7 @@ on:
 jobs:
   build:
     name: Build, Sign & Notarize
-    runs-on: macos-26
+    runs-on: xcode-27
     permissions:
       contents: write
 
@@ -18,9 +18,10 @@ jobs:
 
       # ── Xcode ────────────────────────────────────────────────────────────────
       # The project's settings (default MainActor isolation, approachable
-      # concurrency) need Xcode 26; 26.6 is the version it was last upgraded to.
+      # concurrency) need Xcode 26 or later; 27.2 is the version it was last upgraded to
+      # (runner label xcode-27: macOS 27 with Xcode 27).
       - name: Select Xcode
-        run: sudo xcode-select -s /Applications/Xcode_26.6.app
+        run: sudo xcode-select -s /Applications/Xcode_27.2.app
 
       # ── Signing certificate ──────────────────────────────────────────────────
       # Imports the Developer ID Application certificate from the base64-encoded
