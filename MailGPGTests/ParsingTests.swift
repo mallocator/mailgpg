@@ -566,6 +566,30 @@ final class ParsingTests: XCTestCase {
         }
     }
 
+    /// Both parsers give each signature-failure status the same result and text.
+    func testSignatureFailures_sameResultInBothParsers() {
+        let cases: [(line: String, expected: SecurityStatus)] = [
+            ("[GNUPG:] BADSIG AABBCCDD11223344 Eve",
+             .signatureInvalid(reason: "Bad signature from key AABBCCDD11223344")),
+            ("[GNUPG:] REVKEYSIG AABBCCDD11223344 Eve",
+             .signatureInvalid(reason: "Signed with key AABBCCDD11223344, which its owner has revoked. "
+                                     + "Treat this signature as worthless.")),
+            ("[GNUPG:] EXPKEYSIG AABBCCDD11223344 Eve",
+             .signatureInvalid(reason: "Signed with key AABBCCDD11223344, which has expired.")),
+            ("[GNUPG:] EXPSIG AABBCCDD11223344 Eve",
+             .signatureInvalid(reason: "The signature itself has expired.")),
+            ("[GNUPG:] NO_PUBKEY AABBCCDD11223344",
+             .keyNotFound(keyID: "AABBCCDD11223344")),
+            ("[GNUPG:] BADSIG", .signatureInvalid(reason: "Bad signature from key unknown")),
+            ("[GNUPG:] NO_PUBKEY", .keyNotFound(keyID: "unknown")),
+        ]
+        for (line, expected) in cases {
+            XCTAssertEqual(svc.parseVerifyStatus(status: line), expected, "verify: \(line)")
+            XCTAssertEqual(svc.parseDecryptStatus(status: "[GNUPG:] DECRYPTION_OKAY\n" + line),
+                           expected, "decrypt: \(line)")
+        }
+    }
+
     // MARK: - parseImportedFingerprint
 
     func testParseImportedFingerprint_valid() {

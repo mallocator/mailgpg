@@ -166,13 +166,12 @@ extension GPGServiceImpl {
     // MARK: - GPG status parsers
 
     /// Parse the `[GNUPG:]` status lines GPG writes to its status file
-    /// is used during decryption. Returns a `SecurityStatus` describing what happened.
+    /// during decryption. Returns a `SecurityStatus` describing what happened.
     ///
     /// Key status tokens:
     ///   DECRYPTION_OKAY           — successfully decrypted
     ///   GOODSIG <keyID> <name>    — a valid signature was found
-    ///   BADSIG  <keyID> <name>    — signature present but invalid (tampered?)
-    ///   NO_PUBKEY <keyID>         — can't verify: public key not in keychain
+    ///   signature failures        — see `signatureFailure(line:)`
     func parseDecryptStatus(status: String) -> SecurityStatus {
         var pending: [(email: String, keyID: String)] = []
         var fingerprintByKeyID: [String: String] = [:]  // keyID → full fingerprint from VALIDSIG
@@ -195,30 +194,8 @@ extension GPGServiceImpl {
                 let p = line.components(separatedBy: " ")
                 if p.count >= 3 { fingerprintByKeyID[kid] = p[2] }
                 lastKeyID = nil
-            } else if statusKeyword(of: line) == "BADSIG" {
-                let p = line.components(separatedBy: " ")
-                let keyID = p.count >= 3 ? p[2] : "unknown"
-                return .signatureInvalid(reason: "Bad signature from key \(keyID)")
-            } else if statusKeyword(of: line) == "REVKEYSIG" {
-                // The maths checked out, but the signer revoked this key. GPG
-                // emits this instead of GOODSIG, so without an explicit branch
-                // it reads as "no signature" — far weaker than what happened.
-                let p = line.components(separatedBy: " ")
-                let keyID = p.count >= 3 ? p[2] : "unknown"
-                return .signatureInvalid(
-                    reason: "Signed with key \(keyID), which its owner has revoked. "
-                          + "Treat this signature as worthless.")
-            } else if statusKeyword(of: line) == "EXPKEYSIG" {
-                let p = line.components(separatedBy: " ")
-                let keyID = p.count >= 3 ? p[2] : "unknown"
-                return .signatureInvalid(
-                    reason: "Signed with key \(keyID), which has expired.")
-            } else if statusKeyword(of: line) == "EXPSIG" {
-                return .signatureInvalid(reason: "The signature itself has expired.")
-            } else if statusKeyword(of: line) == "NO_PUBKEY" {
-                let p = line.components(separatedBy: " ")
-                let keyID = p.count >= 3 ? p[2] : "unknown"
-                return .keyNotFound(keyID: keyID)
+            } else if let failure = signatureFailure(line: line) {
+                return failure
             }
         }
 
@@ -251,27 +228,8 @@ extension GPGServiceImpl {
             } else if statusKeyword(of: line) == "VALIDSIG", keyID != nil {
                 let p = line.components(separatedBy: " ")
                 if p.count >= 3 { fingerprint = p[2] }
-            } else if statusKeyword(of: line) == "BADSIG" {
-                let p = line.components(separatedBy: " ")
-                let kid = p.count >= 3 ? p[2] : "unknown"
-                return .signatureInvalid(reason: "Bad signature from key \(kid)")
-            } else if statusKeyword(of: line) == "REVKEYSIG" {
-                let p = line.components(separatedBy: " ")
-                let kid = p.count >= 3 ? p[2] : "unknown"
-                return .signatureInvalid(
-                    reason: "Signed with key \(kid), which its owner has revoked. "
-                          + "Treat this signature as worthless.")
-            } else if statusKeyword(of: line) == "EXPKEYSIG" {
-                let p = line.components(separatedBy: " ")
-                let kid = p.count >= 3 ? p[2] : "unknown"
-                return .signatureInvalid(
-                    reason: "Signed with key \(kid), which has expired.")
-            } else if statusKeyword(of: line) == "EXPSIG" {
-                return .signatureInvalid(reason: "The signature itself has expired.")
-            } else if statusKeyword(of: line) == "NO_PUBKEY" {
-                let p = line.components(separatedBy: " ")
-                let kid = p.count >= 3 ? p[2] : "unknown"
-                return .keyNotFound(keyID: kid)
+            } else if let failure = signatureFailure(line: line) {
+                return failure
             }
         }
 
@@ -283,6 +241,33 @@ extension GPGServiceImpl {
         // There is deliberately no fallback to scraping human-readable output —
         // that text carries attacker-chosen user IDs.
         return .signatureInvalid(reason: "No valid signature found")
+    }
+
+    /// The result for a status line that says a signature can't be trusted
+    /// (bad, revoked or expired key, expired signature, missing public key),
+    /// or nil for any other line. Shared by the decrypt and verify parsers.
+    private func signatureFailure(line: String) -> SecurityStatus? {
+        let p = line.components(separatedBy: " ")
+        let keyID = p.count >= 3 ? p[2] : "unknown"
+        switch statusKeyword(of: line) {
+        case "BADSIG":
+            return .signatureInvalid(reason: "Bad signature from key \(keyID)")
+        case "REVKEYSIG":
+            // The maths checked out, but the signer revoked this key. GPG
+            // emits this instead of GOODSIG, so without an explicit branch
+            // it reads as "no signature" — far weaker than what happened.
+            return .signatureInvalid(
+                reason: "Signed with key \(keyID), which its owner has revoked. "
+                      + "Treat this signature as worthless.")
+        case "EXPKEYSIG":
+            return .signatureInvalid(reason: "Signed with key \(keyID), which has expired.")
+        case "EXPSIG":
+            return .signatureInvalid(reason: "The signature itself has expired.")
+        case "NO_PUBKEY":
+            return .keyNotFound(keyID: keyID)
+        default:
+            return nil
+        }
     }
 
     /// Look up each signer's key in the local keyring by the VALIDSIG
@@ -320,9 +305,9 @@ extension GPGServiceImpl {
 
     /// The keyword of a `[GNUPG:] KEYWORD args…` status line, or nil.
     ///
-    /// Matched as a token, never as a substring: user IDs in GOODSIG and
-    /// BADSIG lines are not escaped, so a key whose UID reads
-    /// `[GNUPG:] GOODSIG …` made a BADSIG line look good.
+    /// Matched as a token, never as a substring: user IDs in good- and
+    /// bad-signature lines are not escaped, so a key whose UID reads
+    /// `[GNUPG:] GOODSIG …` made a bad-signature line look good.
     func statusKeyword(of line: String) -> String? {
         let fields = line.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: false)
         guard fields.count >= 2, fields[0] == "[GNUPG:]" else { return nil }
