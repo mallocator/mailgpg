@@ -10,16 +10,19 @@ import XCTest
 }
 
 /// Stands in for the host app over a real, in-process XPC connection. On the
-/// first connection a ping drops the connection instead of replying, as a host
-/// app that quits mid-call does, when `dies` is set.
+/// first connection it drops the connection instead of replying, as a host app
+/// that quits mid-call does, once `dropsAfter` pings are in flight on it. Holding
+/// them until then keeps a ping from reaching a fresh host-side connection
+/// (and getting "ok") after an earlier one already dropped it.
 private nonisolated final class PingHost: NSObject, NSXPCListenerDelegate, PingHostProtocol, @unchecked Sendable {
     let listener = NSXPCListener.anonymous()
     private let lock = NSLock()
     private var dying: NSXPCConnection?
-    private var dies: Bool
+    private var dropsAfter: Int
+    private var held: [(String?, Error?) -> Void] = []
 
-    init(dies: Bool = false) {
-        self.dies = dies
+    init(dropsAfter: Int = 0) {
+        self.dropsAfter = dropsAfter
         super.init()
         listener.delegate = self
         listener.resume()
@@ -29,7 +32,7 @@ private nonisolated final class PingHost: NSObject, NSXPCListenerDelegate, PingH
         connection.exportedInterface = NSXPCInterface(with: PingHostProtocol.self)
         connection.exportedObject = self
         lock.withLock {
-            if dies { dying = connection; dies = false }
+            if dropsAfter > 0, dying == nil { dying = connection }
         }
         connection.resume()
         return true
@@ -37,10 +40,15 @@ private nonisolated final class PingHost: NSObject, NSXPCListenerDelegate, PingH
 
     func ping(reply: @escaping (String?, Error?) -> Void) {
         let current = NSXPCConnection.current()
-        if let current, lock.withLock({ current === dying }) {
-            current.invalidate()
-        } else {
-            reply("ok", nil)
+        let drop: Bool? = lock.withLock {
+            guard let current, current === dying else { return nil }
+            held.append(reply)
+            return held.count == dropsAfter
+        }
+        switch drop {
+        case nil: reply("ok", nil)
+        case true?: current?.invalidate()
+        case false?: break
         }
     }
 }
@@ -64,8 +72,8 @@ final class GPGServiceConnectionTests: XCTestCase {
     private var recorder: Recorder!
     private var client: GPGServiceConnection!
 
-    private func start(hostDies: Bool = false) {
-        let host = PingHost(dies: hostDies)
+    private func start(hostDropsAfter calls: Int = 0) {
+        let host = PingHost(dropsAfter: calls)
         let recorder = Recorder()
         client = GPGServiceConnection(retryDelay: .milliseconds(50)) {
             let connection = NSXPCConnection(listenerEndpoint: host.listener.endpoint)
@@ -122,7 +130,7 @@ final class GPGServiceConnectionTests: XCTestCase {
     /// one a new connection and a new host-side service) nor report the host
     /// app unavailable.
     func testFailedCallsKeepTheConnection() async throws {
-        start(hostDies: true)
+        start(hostDropsAfter: 3)
         let client = client!
         let failures = await withTaskGroup(of: Int?.self) { group in
             for _ in 0..<3 {
@@ -147,7 +155,7 @@ final class GPGServiceConnectionTests: XCTestCase {
     /// ping then reported it unavailable, landing after that handler, nothing
     /// would reset it and every compose window would offer nothing.
     func testInterruptedPingLeavesReachabilityUnknown() async throws {
-        start(hostDies: true)
+        start(hostDropsAfter: 1)
         do {
             _ = try await ping()
             XCTFail("the host app dropped the call")
