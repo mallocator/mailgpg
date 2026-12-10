@@ -106,6 +106,15 @@ final class GPGServiceConnectionTests: XCTestCase {
         }.value
     }
 
+    /// Polls `condition` until it holds; fails the test after `timeout`.
+    private func waitUntil(timeout: Duration = .seconds(10), _ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while !condition() {
+            guard ContinuousClock.now < deadline else { XCTFail("timed out"); return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
     /// The host app restarting while Mail is idle interrupts the connection.
     /// The connection stays usable (launchd starts the host app again on the
     /// next message), so it must not report the host app as unavailable: the
@@ -179,7 +188,10 @@ final class GPGServiceConnectionTests: XCTestCase {
         let connection = try XCTUnwrap(recorder.connections.first)
 
         connection.invalidate()
-        try await Task.sleep(for: .milliseconds(500))
+        // Waits for the reconnect rather than a fixed time: under load the
+        // invalidation handler and the retry delay can take longer than that.
+        let recorder = recorder!
+        try await waitUntil { recorder.reported.count >= 3 }
 
         XCTAssertEqual(recorder.connections.count, 2)
         XCTAssertEqual(recorder.reported, [true, false, true])
