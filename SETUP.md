@@ -375,17 +375,19 @@ owner abandoned years ago.
 
 An extension cannot turn the padlock on — `MEOutgoingMessageEncodingStatus`
 reports capability and `composeContext.shouldEncrypt` is read-only — but it can
-withhold the option. Signing is now offered only to addresses with evidence of
-PGP use, and encryption only when they also have a usable key.
+withhold the option. With **Only offer PGP to known correspondents** ticked in
+the compose panel, signing is offered only to addresses with evidence of PGP
+use, and encryption only when they also have a usable key. The policy is off by
+default: tick the toggle to turn it on.
 
-Evidence is use, not publication: mail they sent carrying PGP or an Autocrypt
-header, mail you successfully encrypted to them before, or a key you verified
-yourself in Manage Keys. A published key on its own proves nothing — anyone can
-publish one, and a forgotten ten-year-old key looks exactly like a live one.
+Evidence: mail they sent carrying PGP or an Autocrypt header, a key they publish
+through Web Key Directory, mail you successfully encrypted to them before, or a
+key you verified yourself in Manage Keys. A key on a keyserver is not evidence:
+anyone can upload one, and a forgotten ten-year-old key looks exactly like a
+live one.
 
 To start with someone who has never written to you, verify their key in Manage
-Keys. To turn the whole policy off, untick "Only offer PGP to known
-correspondents" in the compose panel.
+Keys.
 
 Worth an experiment once this is running: address a message to someone with
 evidence and a key, and see whether Mail enables the sign and encrypt buttons on

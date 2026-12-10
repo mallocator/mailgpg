@@ -13,7 +13,7 @@ lists them.
 
 | | |
 |---|---|
-| macOS | 14 Sonoma or later (developed and used on 26 Tahoe) |
+| macOS | 14 Sonoma or later (developed and used on macOS 27) |
 | Mail | Apple Mail — this is a MailKit extension, so it works nowhere else |
 | GnuPG | `brew install gnupg` |
 | pinentry-mac | `brew install pinentry-mac` — required, see [Passphrases](#passphrases) |
