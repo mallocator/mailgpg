@@ -209,7 +209,7 @@ struct KeyDetailView: View {
     // MARK: - Helpers
 
     private var unverifiedAddresses: [String] {
-        key.emails.filter { !key.isTrusted(for: $0) }
+        key.emails.filter { !key.locallyVerified.contains($0) }
     }
 
     private func formattedFingerprint(_ fp: String) -> String {

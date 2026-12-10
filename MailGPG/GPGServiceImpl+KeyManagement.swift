@@ -56,10 +56,13 @@ extension GPGServiceImpl {
             let pinned = pinnedFingerprint(for: email)
 
             // ── Step 1: local keyring by email ───────────────────────────
+            // --with-sig-check shows, checked, the signatures that mark a key
+            // you verified (`KeyInfo.locallyVerified`).
             let (localOut, _, localCode) = try gpg(
-                ["--list-keys", "--with-colons", "--fixed-list-mode", "--", email])
+                ["--list-keys", "--with-colons", "--fixed-list-mode", "--with-sig-check", "--", email])
             if localCode == 0, let key = usableKey(for: email, in:
-                parseColonOutput(String(data: localOut, encoding: .utf8) ?? "", wantSecretKeys: false),
+                parseColonOutput(String(data: localOut, encoding: .utf8) ?? "", wantSecretKeys: false,
+                                 ownKeyIDs: ownKeyIDs()),
                 forEncryption: forEncryption, pinned: pinned) {
                 return key
             }
@@ -163,9 +166,9 @@ extension GPGServiceImpl {
     func listPublicKeys(reply: @escaping (Data?, Error?) -> Void) {
         do {
             let (out, _, _) = try gpg(
-                ["--list-keys", "--with-colons", "--fixed-list-mode"])
+                ["--list-keys", "--with-colons", "--fixed-list-mode", "--with-sig-check"])
             let keys = parseColonOutput(String(data: out, encoding: .utf8) ?? "",
-                                        wantSecretKeys: false)
+                                        wantSecretKeys: false, ownKeyIDs: ownKeyIDs())
             log.info("listPublicKeys: found \(keys.count) key(s)")
             reply(try xpcEncode(keys), nil)
         } catch {
@@ -233,6 +236,18 @@ extension GPGServiceImpl {
             Self.logNSError(error as NSError, prefix: "setTrust: error")
             reply(error as NSError)
         }
+    }
+
+    /// Key IDs of your own primary keys. Their exportable certifications are
+    /// your own verification too, and `--quick-lsign-key` adds no local
+    /// signature next to one.
+    func ownKeyIDs() -> Set<String> {
+        guard let (out, _, code) = try? gpg(["--list-secret-keys", "--with-colons", "--fixed-list-mode"]),
+              code == 0 else { return [] }
+        return Set((String(data: out, encoding: .utf8) ?? "").components(separatedBy: "\n").compactMap { line in
+            let f = line.components(separatedBy: ":")
+            return f.first == "sec" && f.count > 4 ? f[4] : nil
+        })
     }
 
     func lsignKey(fingerprint: String, reply: @escaping (Error?) -> Void) {

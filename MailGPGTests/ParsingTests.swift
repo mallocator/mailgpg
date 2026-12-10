@@ -187,16 +187,85 @@ final class ParsingTests: XCTestCase {
         XCTAssertFalse(key.isVerified)
     }
 
-    func testParseColonOutput_verifiedOnlyWhenEveryAddressIs() {
-        let output = """
-            pub:u:4096:1:AABBCCDD11223344:1600000000:::u:
+    /// MGP-57: only a local signature on the user ID is your own verification.
+    /// Full validity from a trusted introducer's certification is not.
+    func testParseColonOutput_locallyVerifiedNeedsLocalSignature() {
+        let introduced = """
+            pub:f:4096:1:AABBCCDD11223344:1600000000:::-:
             fpr:::::::::AABBCCDD112233441122334411223344AABBCCDD:
-            uid:u::::1600000001::H1::Me <me@example.com>:::::::::0:
-            uid:f::::1600000002::H2::Me at work <me@work.example>:::::::::0:
+            uid:f::::1600000001::H1::Bob <bob@example.com>:::::::::0:
+            sig:!::1:AABBCCDD11223344:1600000001::::Bob <bob@example.com>:13x::AABBCCDD112233441122334411223344AABBCCDD:::8:
+            sig:!::1:1111222233334444:1600000002::::Introducer <i@example.com>:10x::1111222233334444111122223333444411112222:::8:
+            sub:f:4096:1:5555666677778888:1600000000::::::e:
+            sig:!::1:AABBCCDD11223344:1600000000::::::18x::AABBCCDD112233441122334411223344AABBCCDD:::8:
+            """
+        XCTAssertFalse(svc.parseColonOutput(introduced, wantSecretKeys: false)[0]
+            .isPGPEvidence(for: "bob@example.com"))
+
+        let lsign = "sig:!::1:9999000099990000:1600000003::::Me <me@example.com>:10l::9999000099990000999900009999000099990000:::8:"
+        let lsigned = introduced.replacingOccurrences(of: "sub:", with: lsign + "\nsub:")
+        let key = svc.parseColonOutput(lsigned, wantSecretKeys: false)[0]
+        XCTAssertEqual(key.locallyVerified, ["bob@example.com"])
+        XCTAssertTrue(key.isPGPEvidence(for: "Bob@Example.com"))
+
+        let revoked = lsign.replacingOccurrences(of: "sig:", with: "rev:").replacingOccurrences(of: ":10l:", with: ":30l:")
+        let unsigned = introduced.replacingOccurrences(of: "sub:", with: lsign + "\n" + revoked + "\nsub:")
+        XCTAssertTrue(svc.parseColonOutput(unsigned, wantSecretKeys: false)[0].locallyVerified.isEmpty)
+    }
+
+    func testParseColonOutput_verifiedOnlyWhenEveryAddressIs() {
+        let lsign = "sig:!::1:9999000099990000:1600000003::::Me <me@example.com>:10l::::::8:"
+        let output = """
+            pub:f:4096:1:AABBCCDD11223344:1600000000:::-:
+            fpr:::::::::AABBCCDD112233441122334411223344AABBCCDD:
+            uid:f::::1600000001::H1::Bob <bob@example.com>:::::::::0:
+            \(lsign)
+            uid:f::::1600000002::H2::Bob at work <bob@work.example>:::::::::0:
             """
         let key = svc.parseColonOutput(output, wantSecretKeys: false)[0]
         XCTAssertEqual(key.weakestValidity, .full)
-        XCTAssertTrue(key.isVerified)
+        XCTAssertFalse(key.isVerified, "Full validity is not your verification")
+        XCTAssertTrue(svc.parseColonOutput(output + "\n" + lsign, wantSecretKeys: false)[0].isVerified)
+    }
+
+    func testParseColonOutput_ownExportableCertificationVerifies() {
+        let output = """
+            pub:f:4096:1:AABBCCDD11223344:1600000000:::-:
+            fpr:::::::::AABBCCDD112233441122334411223344AABBCCDD:
+            uid:f::::1600000001::H1::Bob <bob@example.com>:::::::::0:
+            sig:!::1:9999000099990000:1600000003::::Me <me@example.com>:10x::::::8:
+            """
+        XCTAssertFalse(svc.parseColonOutput(output, wantSecretKeys: false)[0].isVerified)
+        XCTAssertTrue(svc.parseColonOutput(output, wantSecretKeys: false,
+                                           ownKeyIDs: ["9999000099990000"])[0].isVerified)
+    }
+
+    /// MGP-57: the listing doesn't check signatures by itself; one gpg didn't
+    /// check good (`?` no key, `-` bad, empty unchecked) is no verification.
+    func testParseColonOutput_onlyCheckedCertificationsVerify() {
+        for check in ["", "?", "-", "%"] {
+            let output = """
+                pub:f:4096:1:AABBCCDD11223344:1600000000:::-:
+                fpr:::::::::AABBCCDD112233441122334411223344AABBCCDD:
+                uid:f::::1600000001::H1::Bob <bob@example.com>:::::::::0:
+                sig:\(check)::1:9999000099990000:1600000003::::Me <me@example.com>:10l::::::8:
+                sig:\(check)::1:9999000099990000:1600000003::::Me <me@example.com>:10x::::::8:
+                """
+            XCTAssertFalse(svc.parseColonOutput(output, wantSecretKeys: false, ownKeyIDs: ["9999000099990000"])[0]
+                .isPGPEvidence(for: "bob@example.com"), "check mark '\(check)'")
+        }
+    }
+
+    /// MGP-57: a certification of a photo ID doesn't verify the address above it.
+    func testParseColonOutput_photoIDCertificationIsNotTheAddresses() {
+        let output = """
+            pub:f:4096:1:AABBCCDD11223344:1600000000:::-:
+            fpr:::::::::AABBCCDD112233441122334411223344AABBCCDD:
+            uid:f::::1600000001::H1::Bob <bob@example.com>:::::::::0:
+            uat:f::::1600000002::H2::1 1234:::::::::0:
+            sig:!::1:9999000099990000:1600000003::::Me <me@example.com>:10l::::::8:
+            """
+        XCTAssertFalse(svc.parseColonOutput(output, wantSecretKeys: false)[0].isPGPEvidence(for: "bob@example.com"))
     }
 
     func testTrustLevel_ordersWeakestFirst() {

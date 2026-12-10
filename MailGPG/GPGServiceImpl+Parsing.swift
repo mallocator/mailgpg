@@ -17,7 +17,13 @@ extension GPGServiceImpl {
     ///   sec / pub  — primary key line (starts a new key block)
     ///   fpr        — fingerprint (field 9)
     ///   uid        — user-id "Name (comment) <email>" (field 9)
-    func parseColonOutput(_ output: String, wantSecretKeys: Bool) -> [KeyInfo] {
+    ///   sig / rev  — with `--with-sig-check`: a certification of the user ID
+    ///                above it or its revocation, counted only when gpg checked
+    ///                it good (field 2 `!`); class (field 11) ending in `l` is
+    ///                a local signature, `x` an exportable one that counts
+    ///                only when one of `ownKeyIDs` made it
+    ///   uat        — a photo ID: its certifications are not the uid's
+    func parseColonOutput(_ output: String, wantSecretKeys: Bool, ownKeyIDs: Set<String> = []) -> [KeyInfo] {
         var results: [KeyInfo] = []
 
         // Per-key accumulator. One KeyInfo is emitted per key, not per user ID:
@@ -32,6 +38,9 @@ extension GPGServiceImpl {
         var created     = ""
         var capabilities = ""  // field[11]: capitals are what the whole key can still do
         var uids: [(name: String, email: String, revoked: Bool, validity: TrustLevel)] = []
+        // Issuers of your own certifications on each user ID, by index in `uids`.
+        var localSigners: [Int: Set<String>] = [:]
+        var inUID = false     // sig records certify the uid above them, not a subkey
 
         func level(_ raw: String) -> TrustLevel {
             raw == "n" ? .none : TrustLevel(rawValue: raw) ?? .unknown
@@ -65,7 +74,10 @@ extension GPGServiceImpl {
                 // not keep working because the key as a whole is still valid.
                 emails:      live.map { $0.email.lowercased() }.filter { !$0.isEmpty },
                 addressValidity: addressValidity,
-                canEncrypt:  capabilities.contains("E")
+                canEncrypt:  capabilities.contains("E"),
+                locallyVerified: Set(uids.indices
+                    .filter { !uids[$0].revoked && !uids[$0].email.isEmpty && localSigners[$0]?.isEmpty == false }
+                    .map { uids[$0].email.lowercased() })
             ))
         }
 
@@ -88,6 +100,8 @@ extension GPGServiceImpl {
                 capabilities = f.count > 11 ? f[11] : ""
                 fingerprint = ""
                 uids        = []
+                localSigners = [:]
+                inUID       = false
 
             case "pub" where wantSecretKeys:
                 // A bare `pub` record inside --list-secret-keys output means
@@ -106,6 +120,20 @@ extension GPGServiceImpl {
                              email: email,
                              revoked: uidValidity == "r" || uidValidity == "e",
                              validity: level(uidValidity)))
+                inUID = true
+
+            case "sig" where inUID, "rev" where inUID:
+                let sigClass = f.count > 10 ? f[10] : ""
+                guard f.count > 4, f[1] == "!", sigClass.hasSuffix("l") || ownKeyIDs.contains(f[4]) else { break }
+                let index = uids.count - 1
+                if type == "sig" {
+                    localSigners[index, default: []].insert(f[4])
+                } else {
+                    localSigners[index]?.remove(f[4])
+                }
+
+            case "uat", "sub", "ssb":
+                inUID = false
 
             default: break
             }

@@ -78,6 +78,20 @@ struct KeyInfo: Codable, Identifiable, Equatable {
         return level == .full || level == .ultimate
     }
 
+    /// Addresses you verified yourself: their user ID carries a local signature
+    /// (`lsign`, what Manage Keys makes) or a certification by one of your own
+    /// keys. Full validity alone doesn't say that, since a trusted introducer's
+    /// certification gives it too. gpg drops local signatures on import, so
+    /// each one was made on this Mac. Only signatures gpg checked good count.
+    /// Filled only by listings run with `--with-sig-check`.
+    var locallyVerified: Set<String> = []
+
+    /// Whether holding this key shows that `address` uses PGP, for the "Only
+    /// offer PGP to known correspondents" policy: only when you verified its
+    /// user ID yourself. Being in the keyring doesn't count, since a recipient
+    /// lookup imports keys fetched from keyservers, and those are no evidence.
+    func isPGPEvidence(for address: String) -> Bool { locallyVerified.contains(address.lowercased()) }
+
     /// The validity of the least verified address on this key: what the key
     /// list and key page show. A key lsigned before its owner added an address
     /// is not verified for that address. A key without addresses has its own.
@@ -85,8 +99,9 @@ struct KeyInfo: Codable, Identifiable, Equatable {
         emails.map { addressValidity[$0] ?? .unknown }.min() ?? validity
     }
 
-    /// Whether every address on this key has been verified.
-    var isVerified: Bool { weakestValidity == .full || weakestValidity == .ultimate }
+    /// Whether you verified every address on this key yourself: what the key
+    /// page shows, and what offers PGP to them under the offer policy.
+    var isVerified: Bool { !emails.isEmpty && emails.allSatisfy(locallyVerified.contains) }
 
     /// Whether using this key for `address` would silently replace `pinned`,
     /// the fingerprint used for it before. Verifying the user ID for that

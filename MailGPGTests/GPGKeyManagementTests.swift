@@ -341,6 +341,8 @@ final class GPGKeyManagementTests: XCTestCase {
         XCTAssertTrue(key.isTrusted(for: "mallory@example.com"))
         XCTAssertFalse(key.isTrusted(for: "Alice@Bank.example"))
         XCTAssertFalse(key.isVerified, "The key page and list may not call it verified")
+        XCTAssertTrue(key.isPGPEvidence(for: "mallory@example.com"))
+        XCTAssertFalse(key.isPGPEvidence(for: "alice@bank.example"))
         XCTAssertEqual(key.weakestValidity, .none)
         XCTAssertTrue(key.replacesPin("ALICES0REAL0KEY", for: "alice@bank.example"),
                       "Alice's pinned key may not be replaced silently")
@@ -360,12 +362,70 @@ final class GPGKeyManagementTests: XCTestCase {
         let key = try XCTUnwrap(svc.resolveKey(email: "alice@bank.example"))
         XCTAssertTrue(key.isTrusted(for: "alice@bank.example"))
         XCTAssertTrue(key.isVerified)
+        XCTAssertTrue(key.isPGPEvidence(for: "alice@bank.example"))
         XCTAssertFalse(key.replacesPin("ALICES0REAL0KEY", for: "alice@bank.example"))
     }
 
     // MARK: - Resolve by address
 
     /// Add a key with the single user ID `uid` to the test homedir.
+    /// Generates a key for `uid`, keeps only its public half, returns its fingerprint.
+    private func addPublicKey(uid: String, email: String) throws -> String {
+        try addKey(uid: uid)
+        let fp = String(try XCTUnwrap(records("fpr", [email]).first?
+            .split(separator: ":", omittingEmptySubsequences: false)[9]))
+        _ = try homedir.run(["--batch", "--yes", "--delete-secret-keys", fp])
+        return fp
+    }
+
+    /// MGP-57 review: Bob's key is fully valid through a trusted introducer's
+    /// certification. That is not your verification: no evidence, and Manage
+    /// Keys still offers Verify, which then makes it both.
+    func testIntroducedKeyIsNotVerifiedUntilYouLsign() throws {
+        try addKey(uid: "Intro <intro@example.com>")
+        let intro = String(try XCTUnwrap(records("fpr", ["intro@example.com"]).first?
+            .split(separator: ":", omittingEmptySubsequences: false)[9]))
+        try addKey(uid: "Bob <bob@example.com>")
+        let bob = String(try XCTUnwrap(records("fpr", ["bob@example.com"]).first?
+            .split(separator: ":", omittingEmptySubsequences: false)[9]))
+        let (_, signErr, signCode) = try homedir.run(
+            ["--batch", "--pinentry-mode", "loopback", "--passphrase", "", "-u", intro, "--quick-sign-key", bob])
+        XCTAssertEqual(signCode, 0, "Introducer signature failed: \(signErr)")
+        _ = try homedir.run(["--batch", "--yes", "--delete-secret-keys", intro, bob])
+        _ = try homedir.run(["--batch", "--quick-lsign-key", intro])
+        _ = try homedir.run(["--import-ownertrust"], input: Data("\(intro):5:\n".utf8))
+        _ = try homedir.run(["--batch", "--check-trustdb"])
+
+        let introduced = try XCTUnwrap(svc.resolveKey(email: "bob@example.com"))
+        XCTAssertTrue(introduced.isTrusted(for: "bob@example.com"), "Full validity through the introducer")
+        XCTAssertFalse(introduced.isVerified, "Manage Keys must still offer Verify")
+        XCTAssertFalse(introduced.isPGPEvidence(for: "bob@example.com"))
+
+        XCTAssertNil(wait { done in svc.lsignKey(fingerprint: bob) { done($0) } })
+        let verified = try XCTUnwrap(svc.resolveKey(email: "bob@example.com"))
+        XCTAssertTrue(verified.isVerified)
+        XCTAssertTrue(verified.isPGPEvidence(for: "bob@example.com"))
+    }
+
+    /// A certification you made with your own key outside Manage Keys is your
+    /// verification too; gpg adds no local signature next to it.
+    func testOwnExportableCertificationIsVerification() throws {
+        let carol = try addPublicKey(uid: "Carol <carol@example.com>", email: "carol@example.com")
+        let (_, signErr, signCode) = try homedir.run(
+            ["--batch", "--pinentry-mode", "loopback", "--passphrase", "",
+             "-u", homedir.fingerprint, "--quick-sign-key", carol])
+        XCTAssertEqual(signCode, 0, "Signing failed: \(signErr)")
+
+        let keys = wait { done in
+            svc.listPublicKeys { data, _ in
+                done(data.flatMap { try? xpcDecode([KeyInfo].self, from: $0) } ?? [])
+            }
+        }
+        let key = try XCTUnwrap(keys.first { $0.fingerprint == carol })
+        XCTAssertTrue(key.isVerified)
+        XCTAssertTrue(key.isPGPEvidence(for: "carol@example.com"))
+    }
+
     private func addKey(uid: String) throws {
         let (_, stderr, code) = try homedir.run(
             ["--batch", "--pinentry-mode", "loopback", "--passphrase", "",

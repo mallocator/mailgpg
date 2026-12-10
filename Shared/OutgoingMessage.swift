@@ -46,6 +46,28 @@ nonisolated enum OutgoingMessage {
         return (shouldSign ? error : nil, shouldEncrypt ? error : nil)
     }
 
+    struct Offer: Equatable {
+        var canSign: Bool
+        var canEncrypt: Bool
+        static let both = Offer(canSign: true, canEncrypt: true)
+    }
+
+    /// What to offer under "Only offer PGP to known correspondents": signing
+    /// when every recipient has evidence of PGP use, encryption when every one
+    /// also has a key. Evidence is what `hasEvidence` recorded (mail received
+    /// with PGP, an earlier encrypted send, a WKD key) or a key whose user ID
+    /// you verified yourself; a key a lookup fetched from a keyserver is not.
+    ///
+    /// Withholds on knowledge, never on ignorance: while a recipient's key
+    /// lookup still runs, both are offered.
+    static func offer(to recipients: [String], status: [String: RecipientKeyStatus],
+                      keys: [String: KeyInfo], hasEvidence: (String) -> Bool) -> Offer {
+        guard recipients.allSatisfy({ status[$0] != nil && status[$0] != .loading }) else { return .both }
+        let known = recipients.allSatisfy { hasEvidence($0) || keys[$0]?.isPGPEvidence(for: $0) == true }
+        let haveKeys = recipients.allSatisfy { status[$0] == .found }
+        return Offer(canSign: known, canEncrypt: known && haveKeys)
+    }
+
     /// The fingerprints to encrypt to: one for every To, Cc and Bcc address,
     /// or the reason there is not.
     ///

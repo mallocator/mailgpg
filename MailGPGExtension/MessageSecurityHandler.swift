@@ -118,11 +118,6 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
         }
     }
 
-    struct OfferPolicy {
-        var canSign: Bool
-        var canEncrypt: Bool
-    }
-
     /// Decide what to offer for this message.
     ///
     /// MailKit lets an extension say what it *can* do, never what Mail *will*
@@ -136,8 +131,8 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
     /// finished — and the result was an extension that offered nothing at all,
     /// ever. Every branch that cannot decide now offers both and says so in the
     /// log.
-    private func offerPolicy(for message: MEMessage) -> OfferPolicy {
-        let offerBoth = OfferPolicy(canSign: true, canEncrypt: true)
+    private func offerPolicy(for message: MEMessage) -> OutgoingMessage.Offer {
+        let offerBoth = OutgoingMessage.Offer.both
 
         guard GPGService.shared.getKnownCorrespondentsOnly() else {
             return offerBoth
@@ -157,30 +152,15 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
             return offerBoth
         }
 
-        // Recipient key lookup is asynchronous. Until every address has been
-        // resolved one way or the other we do not know enough to withhold.
-        let unresolved = recipients.filter {
-            let status = state.recipientKeyStatus[$0]
-            return status == nil || status == .loading
-        }
-        guard unresolved.isEmpty else {
-            log.info("offer: \(unresolved.count) recipient(s) still resolving — offering both")
-            return offerBoth
-        }
-
-        let known = recipients.allSatisfy { email in
-            GPGService.shared.hasPGPEvidence(for: email)
-                // Holding their public key already is itself a relationship: it
-                // got into the keyring because you imported it or exchanged mail.
-                || state.recipientKeys[email] != nil
-        }
-        let haveKeys = recipients.allSatisfy { state.recipientKeyStatus[$0] == .found }
-
-        log.info("offer: recipients=\(recipients.count) known=\(known) haveKeys=\(haveKeys)")
-        return OfferPolicy(canSign: known, canEncrypt: known && haveKeys)
+        // Recipient key lookup is asynchronous; `offer` offers both until it ends.
+        let offer = OutgoingMessage.offer(to: recipients, status: state.recipientKeyStatus,
+                                          keys: state.recipientKeys,
+                                          hasEvidence: GPGService.shared.hasPGPEvidence(for:))
+        log.info("offer: recipients=\(recipients.count) canSign=\(offer.canSign) canEncrypt=\(offer.canEncrypt)")
+        return offer
     }
 
-    private static func encodingStatus(hostAvailable: Bool, policy: OfferPolicy) -> MEOutgoingMessageEncodingStatus {
+    private static func encodingStatus(hostAvailable: Bool, policy: OutgoingMessage.Offer) -> MEOutgoingMessageEncodingStatus {
         guard hostAvailable else {
             return MEOutgoingMessageEncodingStatus(
                 canSign: false, canEncrypt: false,

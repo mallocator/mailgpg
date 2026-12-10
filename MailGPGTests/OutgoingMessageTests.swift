@@ -14,6 +14,45 @@ final class OutgoingMessageTests: XCTestCase {
         OutgoingMessage.recipients(visible: visible, blind: blind, status: status, fingerprints: fingerprints)
     }
 
+    // MARK: - Offer policy (Only offer PGP to known correspondents)
+
+    private func key(for address: String, locallyVerified: Bool) -> KeyInfo {
+        KeyInfo(fingerprint: "AABBCCDD112233441122334411223344AABBCCDD", keyID: "AABBCCDD",
+                email: address, name: "", trustLevel: .unknown, validity: .full,
+                hasSecretKey: false, expiresAt: nil, createdAt: nil, isRevoked: false,
+                emails: [address], addressValidity: [address: .full],
+                locallyVerified: locallyVerified ? [address] : [])
+    }
+
+    /// MGP-57: a lookup fetched Bob's key from a keyserver and imported it. Even
+    /// with full validity from an introducer, that is no evidence of PGP use.
+    func testOfferWithholdsForKeyserverOnlyKey() {
+        let offer = OutgoingMessage.offer(to: ["bob@example.com"], status: ["bob@example.com": .found],
+                                          keys: ["bob@example.com": key(for: "bob@example.com", locallyVerified: false)],
+                                          hasEvidence: { _ in false })
+        XCTAssertEqual(offer, OutgoingMessage.Offer(canSign: false, canEncrypt: false))
+    }
+
+    func testOfferBothForLocallyVerifiedKey() {
+        let offer = OutgoingMessage.offer(to: ["bob@example.com"], status: ["bob@example.com": .found],
+                                          keys: ["bob@example.com": key(for: "bob@example.com", locallyVerified: true)],
+                                          hasEvidence: { _ in false })
+        XCTAssertEqual(offer, .both)
+    }
+
+    func testOfferSignOnlyForEvidenceWithoutKey() {
+        let offer = OutgoingMessage.offer(to: ["bob@example.com"], status: ["bob@example.com": .notFound],
+                                          keys: [:], hasEvidence: { _ in true })
+        XCTAssertEqual(offer, OutgoingMessage.Offer(canSign: true, canEncrypt: false))
+    }
+
+    func testOfferBothWhileLookupRuns() {
+        let offer = OutgoingMessage.offer(to: ["bob@example.com", "carol@example.com"],
+                                          status: ["bob@example.com": .notFound, "carol@example.com": .loading],
+                                          keys: [:], hasEvidence: { _ in false })
+        XCTAssertEqual(offer, .both)
+    }
+
     // MARK: - Missing message data
 
     func testMissingDataFailsSignOnly() {
