@@ -53,6 +53,60 @@ final class OutgoingMessageTests: XCTestCase {
         XCTAssertEqual(offer, .both)
     }
 
+    // MARK: - Signing key (MGP-61)
+
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func secretKey(_ fingerprint: String, emails: [String] = ["me@example.com"],
+                           created: TimeInterval = 0, expires: TimeInterval? = nil,
+                           revoked: Bool = false) -> KeyInfo {
+        KeyInfo(fingerprint: fingerprint, keyID: String(fingerprint.suffix(8)),
+                email: emails.first ?? "", name: "", trustLevel: .ultimate, validity: .ultimate,
+                hasSecretKey: true, expiresAt: expires.map { now.addingTimeInterval($0) },
+                createdAt: now.addingTimeInterval(created), isRevoked: revoked, emails: emails)
+    }
+
+    private func signer(_ keys: [KeyInfo], preferred: String? = nil) -> String? {
+        OutgoingMessage.signingKey(for: "me@example.com", in: keys, preferred: preferred, at: now)?.fingerprint
+    }
+
+    func testSignerIsTheNewestMatchingKey() {
+        XCTAssertEqual(signer([secretKey("OLD", created: -100), secretKey("NEW", created: -10),
+                               secretKey("MID", created: -50)]), "NEW")
+    }
+
+    func testPreferredKeyWinsAmongMatchingKeys() {
+        XCTAssertEqual(signer([secretKey("OLD", created: -100), secretKey("NEW", created: -10)],
+                              preferred: "OLD"), "OLD")
+    }
+
+    func testPreferredKeyForAnotherAddressDoesNotSign() {
+        let keys = [secretKey("OTHER", emails: ["work@example.com"], created: -1),
+                    secretKey("MINE", created: -100)]
+        XCTAssertEqual(signer(keys, preferred: "OTHER"), "MINE")
+    }
+
+    func testRevokedAndExpiredKeysDoNotSign() {
+        let keys = [secretKey("REVOKED", created: -1, revoked: true),
+                    secretKey("EXPIRED", created: -2, expires: -1),
+                    secretKey("LIVE", created: -100, expires: 100)]
+        XCTAssertEqual(signer(keys), "LIVE")
+        XCTAssertEqual(signer(keys, preferred: "REVOKED"), "LIVE")
+    }
+
+    func testNoSignerWithoutAMatchingUsableKey() {
+        XCTAssertNil(signer([secretKey("OTHER", emails: ["work@example.com"]),
+                             secretKey("EXPIRED", expires: 0)]))
+        XCTAssertNil(signer([]))
+    }
+
+    func testKeyExpiringNowIsNotUsable() {
+        XCTAssertFalse(secretKey("K", expires: 0).isUsable(at: now))
+        XCTAssertTrue(secretKey("K", expires: 1).isUsable(at: now))
+        XCTAssertTrue(secretKey("K").isUsable(at: now))
+        XCTAssertFalse(secretKey("K", revoked: true).isUsable(at: now))
+    }
+
     // MARK: - Missing message data
 
     func testMissingDataFailsSignOnly() {

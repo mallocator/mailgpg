@@ -150,6 +150,28 @@ nonisolated enum OutgoingMessage {
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
+    /// Which of the secret `keys` signs mail from `sender`.
+    ///
+    /// Only a usable key carrying the From address qualifies. Falling back to
+    /// whatever key is first in the keyring would sign outgoing mail with an
+    /// unrelated identity, silently.
+    ///
+    /// Among the keys that do carry the address, the `preferred` fingerprint
+    /// (the one chosen in Key Management) wins. It is deliberately only a
+    /// tie-break within the matching keys: honouring it for an address it does
+    /// not cover would be the identity bug again, wearing a preference as a
+    /// disguise.
+    ///
+    /// Otherwise the most recently created match wins. Several keys can carry
+    /// one address (an old one you stopped using beside your current one) and
+    /// GPG lists them in no dependable order.
+    static func signingKey(for sender: String, in keys: [KeyInfo], preferred: String?,
+                           at date: Date = Date()) -> KeyInfo? {
+        let matching = keys.filter { $0.isUsable(at: date) && $0.emails.contains(sender) }
+        return matching.first { $0.fingerprint == preferred }
+            ?? matching.max { ($0.createdAt ?? .distantPast) < ($1.createdAt ?? .distantPast) }
+    }
+
     private static func unique(_ values: [String]) -> [String] {
         var seen = Set<String>()
         return values.filter { seen.insert($0).inserted }

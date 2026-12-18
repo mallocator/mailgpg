@@ -191,9 +191,7 @@ final class ParsingTests: XCTestCase {
     /// Full validity from a trusted introducer's certification is not.
     func testParseColonOutput_locallyVerifiedNeedsLocalSignature() {
         let introduced = """
-            pub:f:4096:1:AABBCCDD11223344:1600000000:::-:
-            fpr:::::::::AABBCCDD112233441122334411223344AABBCCDD:
-            uid:f::::1600000001::H1::Bob <bob@example.com>:::::::::0:
+            \(bobKey)
             sig:!::1:AABBCCDD11223344:1600000001::::Bob <bob@example.com>:13x::AABBCCDD112233441122334411223344AABBCCDD:::8:
             sig:!::1:1111222233334444:1600000002::::Introducer <i@example.com>:10x::1111222233334444111122223333444411112222:::8:
             sub:f:4096:1:5555666677778888:1600000000::::::e:
@@ -216,9 +214,7 @@ final class ParsingTests: XCTestCase {
     func testParseColonOutput_verifiedOnlyWhenEveryAddressIs() {
         let lsign = "sig:!::1:9999000099990000:1600000003::::Me <me@example.com>:10l::::::8:"
         let output = """
-            pub:f:4096:1:AABBCCDD11223344:1600000000:::-:
-            fpr:::::::::AABBCCDD112233441122334411223344AABBCCDD:
-            uid:f::::1600000001::H1::Bob <bob@example.com>:::::::::0:
+            \(bobKey)
             \(lsign)
             uid:f::::1600000002::H2::Bob at work <bob@work.example>:::::::::0:
             """
@@ -230,9 +226,7 @@ final class ParsingTests: XCTestCase {
 
     func testParseColonOutput_ownExportableCertificationVerifies() {
         let output = """
-            pub:f:4096:1:AABBCCDD11223344:1600000000:::-:
-            fpr:::::::::AABBCCDD112233441122334411223344AABBCCDD:
-            uid:f::::1600000001::H1::Bob <bob@example.com>:::::::::0:
+            \(bobKey)
             sig:!::1:9999000099990000:1600000003::::Me <me@example.com>:10x::::::8:
             """
         XCTAssertFalse(svc.parseColonOutput(output, wantSecretKeys: false)[0].isVerified)
@@ -245,9 +239,7 @@ final class ParsingTests: XCTestCase {
     func testParseColonOutput_onlyCheckedCertificationsVerify() {
         for check in ["", "?", "-", "%"] {
             let output = """
-                pub:f:4096:1:AABBCCDD11223344:1600000000:::-:
-                fpr:::::::::AABBCCDD112233441122334411223344AABBCCDD:
-                uid:f::::1600000001::H1::Bob <bob@example.com>:::::::::0:
+                \(bobKey)
                 sig:\(check)::1:9999000099990000:1600000003::::Me <me@example.com>:10l::::::8:
                 sig:\(check)::1:9999000099990000:1600000003::::Me <me@example.com>:10x::::::8:
                 """
@@ -259,9 +251,7 @@ final class ParsingTests: XCTestCase {
     /// MGP-57: a certification of a photo ID doesn't verify the address above it.
     func testParseColonOutput_photoIDCertificationIsNotTheAddresses() {
         let output = """
-            pub:f:4096:1:AABBCCDD11223344:1600000000:::-:
-            fpr:::::::::AABBCCDD112233441122334411223344AABBCCDD:
-            uid:f::::1600000001::H1::Bob <bob@example.com>:::::::::0:
+            \(bobKey)
             uat:f::::1600000002::H2::1 1234:::::::::0:
             sig:!::1:9999000099990000:1600000003::::Me <me@example.com>:10l::::::8:
             """
@@ -451,6 +441,13 @@ final class ParsingTests: XCTestCase {
     /// Real `gpg --list-keys --with-colons` output: four user IDs, one of them
     /// revoked, one containing an escaped colon. GPG lists the most recently
     /// added first, so "the first uid" is an arbitrary address.
+    /// Bob's primary key and user ID, for the MGP-57 certification tests.
+    private let bobKey = """
+        pub:f:4096:1:AABBCCDD11223344:1600000000:::-:
+        fpr:::::::::AABBCCDD112233441122334411223344AABBCCDD:
+        uid:f::::1600000001::H1::Bob <bob@example.com>:::::::::0:
+        """
+
     private let multiUIDKey = """
     pub:u:255:22:EF76E9E1C81672EB:1788167858:::u:::scaESCA:::::ed25519:::0:
     fpr:::::::::915EB0E99DC86EE8756FC795EF76E9E1C81672EB:

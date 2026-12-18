@@ -111,6 +111,11 @@ struct KeyInfo: Codable, Identifiable, Equatable {
         return !isTrusted(for: address)
     }
 
+    /// Whether this key can still be used at `date`: not revoked and not expired.
+    func isUsable(at date: Date = Date()) -> Bool {
+        !isRevoked && (expiresAt.map { $0 > date } ?? true)
+    }
+
     // `Identifiable` — SwiftUI needs a stable `id` property.
     var id: String { fingerprint }
 }

@@ -145,7 +145,7 @@ extension GPGServiceImpl {
         let carrying = keys.filter {
             !$0.isRevoked && $0.emails.contains(wanted) && (!forEncryption || $0.canEncrypt)
         }
-        let unexpired = carrying.filter { $0.expiresAt.map { $0 > Date() } ?? true }
+        let unexpired = carrying.filter { $0.isUsable() }
         return KeyInfo.preferring(pinned, for: wanted, in: unexpired.isEmpty ? carrying : unexpired)
     }
 

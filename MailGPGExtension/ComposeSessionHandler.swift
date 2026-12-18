@@ -82,11 +82,7 @@ class ComposeSessionHandler: NSObject, MEComposeSessionHandler {
         Task {
             do {
                 let secretKeys = try await GPGService.shared.listSecretKeys()
-                guard let key = secretKeys.first(where: {
-                    $0.emails.contains(sender)
-                        && !$0.isRevoked
-                        && ($0.expiresAt.map { $0 > Date() } ?? true)
-                }) else {
+                guard let key = secretKeys.first(where: { $0.emails.contains(sender) && $0.isUsable() }) else {
                     log.info("autocrypt: no usable key for the From address — no header")
                     return
                 }
@@ -159,7 +155,7 @@ class ComposeSessionHandler: NSObject, MEComposeSessionHandler {
             do {
                 localKeysByEmail = KeyInfo.keysByAddress(
                     try await GPGService.shared.listPublicKeys()
-                        .filter { !$0.isRevoked && ($0.expiresAt.map { $0 > Date() } ?? true) },
+                        .filter { $0.isUsable() },
                     pinned: GPGService.shared.pinnedFingerprint(for:)
                 )
             } catch {

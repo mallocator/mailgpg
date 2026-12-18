@@ -275,28 +275,14 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
                 // to the sender's own key (so the sent copy stays readable).
                 log.info("encode: fetching secret keys via XPC…")
                 let secretKeys = try await GPGService.shared.listSecretKeys()
-                let usable = secretKeys.filter { !$0.isRevoked && $0.expiresAt.map { $0 > Date() } ?? true }
+                let usable = secretKeys.filter { $0.isUsable() }
                 log.info("encode: \(usable.count) usable key(s) of \(secretKeys.count) total")
 
-                // Signing must use the key that belongs to the From address.
-                // Falling back to "whatever key is first in the keyring" signs
-                // outgoing mail with an unrelated identity, silently.
-                //
-                // Among the keys that do carry the address, prefer the one the
-                // user chose in Key Management. That setting was stored and
-                // displayed but never consulted when signing — a checkmark in
-                // the UI that changed nothing. It is deliberately only a
-                // tie-break within the matching keys: honouring it for an
-                // address it does not cover would be the identity bug again,
-                // wearing a preference as a disguise.
-                //
-                // Otherwise take the most recently created match. Several keys
-                // can carry one address — an old one you stopped using beside
-                // your current one — and GPG lists them in no dependable order.
-                let matching = usable.filter { $0.emails.contains(senderEmail) }
+                // Signing must use the key that belongs to the From address;
+                // OutgoingMessage.signingKey says which of them.
                 let preferredFingerprint = await GPGService.shared.getDefaultSigningKey()
-                let signerKey = matching.first { $0.fingerprint == preferredFingerprint }
-                    ?? matching.max { ($0.createdAt ?? .distantPast) < ($1.createdAt ?? .distantPast) }
+                let signerKey = OutgoingMessage.signingKey(
+                    for: senderEmail, in: usable, preferred: preferredFingerprint)
                 if signerKey == nil {
                     log.error("encode: no secret key matches the From address")
                 }
