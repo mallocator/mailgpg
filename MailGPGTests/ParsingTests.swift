@@ -438,9 +438,6 @@ final class ParsingTests: XCTestCase {
 
     // MARK: - multiple user IDs per key
 
-    /// Real `gpg --list-keys --with-colons` output: four user IDs, one of them
-    /// revoked, one containing an escaped colon. GPG lists the most recently
-    /// added first, so "the first uid" is an arbitrary address.
     /// Bob's primary key and user ID, for the MGP-57 certification tests.
     private let bobKey = """
         pub:f:4096:1:AABBCCDD11223344:1600000000:::-:
@@ -448,6 +445,9 @@ final class ParsingTests: XCTestCase {
         uid:f::::1600000001::H1::Bob <bob@example.com>:::::::::0:
         """
 
+    /// Real `gpg --list-keys --with-colons` output: four user IDs, one of them
+    /// revoked, one containing an escaped colon. GPG lists the most recently
+    /// added first, so "the first uid" is an arbitrary address.
     private let multiUIDKey = """
     pub:u:255:22:EF76E9E1C81672EB:1788167858:::u:::scaESCA:::::ed25519:::0:
     fpr:::::::::915EB0E99DC86EE8756FC795EF76E9E1C81672EB:
