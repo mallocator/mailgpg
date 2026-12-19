@@ -69,4 +69,26 @@ final class AutocryptHeaderTests: XCTestCase {
     func testEmptyHeaderIsRejected() {
         XCTAssertNil(AutocryptHeader.parse(""))
     }
+
+    // MARK: - Advertised key (MGP-62)
+
+    private func secretKey(_ fingerprint: String, created: TimeInterval) -> KeyInfo {
+        KeyInfo(fingerprint: fingerprint, keyID: String(fingerprint.suffix(8)),
+                email: "me@example.com", name: "", trustLevel: .ultimate, validity: .ultimate,
+                hasSecretKey: true, expiresAt: nil, createdAt: Date(timeIntervalSince1970: created),
+                isRevoked: false, emails: ["me@example.com"])
+    }
+
+    /// GPG lists the older key first: the header must still advertise the key
+    /// that signs, or recipients pin one key and see mail signed by another.
+    func testAdvertisedKeyIsTheSigningKey() {
+        let keys = [secretKey("OLD", created: 1_000), secretKey("NEW", created: 2_000)]
+        for preferred in [nil, "OLD", "NEW"] {
+            let signer = OutgoingMessage.signingKey(for: "me@example.com", in: keys, preferred: preferred)
+            XCTAssertNotNil(signer)
+            XCTAssertEqual(AutocryptHeader.key(for: "me@example.com", in: keys, preferred: preferred)?.fingerprint,
+                           signer?.fingerprint)
+        }
+        XCTAssertEqual(AutocryptHeader.key(for: "me@example.com", in: keys, preferred: nil)?.fingerprint, "NEW")
+    }
 }

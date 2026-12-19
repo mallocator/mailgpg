@@ -68,4 +68,11 @@ public enum AutocryptHeader {
 
         return Parsed(addr: addr, keyData: data)
     }
+
+    /// The secret key whose public half goes into our outgoing `Autocrypt`
+    /// header: the one that signs the mail, so recipients pin the key they
+    /// will see signatures from.
+    static func key(for sender: String, in keys: [KeyInfo], preferred: String?) -> KeyInfo? {
+        OutgoingMessage.signingKey(for: sender, in: keys, preferred: preferred)
+    }
 }

@@ -82,7 +82,8 @@ class ComposeSessionHandler: NSObject, MEComposeSessionHandler {
         Task {
             do {
                 let secretKeys = try await GPGService.shared.listSecretKeys()
-                guard let key = secretKeys.first(where: { $0.emails.contains(sender) && $0.isUsable() }) else {
+                let preferred = await GPGService.shared.getDefaultSigningKey()
+                guard let key = AutocryptHeader.key(for: sender, in: secretKeys, preferred: preferred) else {
                     log.info("autocrypt: no usable key for the From address — no header")
                     return
                 }
