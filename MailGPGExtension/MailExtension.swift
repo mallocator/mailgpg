@@ -10,7 +10,11 @@ import os
 
 private let log = Logger(subsystem: "net.pyxzl.mailgpg", category: "extension")
 
-class MailExtension: NSObject, MEExtension {
+/// MailKit marks `MEExtension` main-actor, but Mail creates the principal
+/// class and asks it for handlers on an XPC queue. Swift 6 checks a main-actor
+/// initializer's thread at runtime, so the inferred isolation crashed the
+/// extension the moment a compose window opened (MGP-68). Holds no state.
+nonisolated final class MailExtension: NSObject, MEExtension, @unchecked Sendable {
     func handlerForMessageActions() -> MEMessageActionHandler {
         // Logged so "Mail never asked for the handler" can be told apart from
         // "Mail asked for it and never called it" — the two have completely

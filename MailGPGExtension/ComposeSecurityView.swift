@@ -60,8 +60,10 @@ final class ComposeStateStore: @unchecked Sendable {
 // MARK: - Shared state
 
 /// Observable state shared between ComposeSessionHandler and ComposeSecurityView.
-/// One instance is created per compose session.
-final class ComposeSessionState: ObservableObject {
+/// One instance is created per compose session. The compose and security
+/// handlers reach it from Mail's XPC queues, so it is sent across threads;
+/// every write goes through the main actor, where the view observes it.
+final class ComposeSessionState: ObservableObject, @unchecked Sendable {
     /// Per-recipient key availability. Keyed by email address (lowercased).
     @Published var recipientKeyStatus: [String: RecipientKeyStatus] = [:]
     /// The `KeyInfo` for each recipient that has a key. Keyed by email address (lowercased).

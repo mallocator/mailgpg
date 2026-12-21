@@ -11,7 +11,13 @@ extension MEEmailAddress {
     var bareAddress: String { IncomingMessage.bareAddress(rawString) }
 }
 
-class ComposeSessionHandler: NSObject, MEComposeSessionHandler {
+/// MailKit marks `MEComposeSessionHandler` main-actor, but Mail calls the
+/// session, annotation and header methods on an XPC queue, and Swift 6 crashes
+/// a main-actor method called there (MGP-68). So the type opts out, like
+/// `MessageSecurityHandler`; only the view controller is main-actor. Session
+/// state lives in `ComposeStateStore`, whose published values change on the
+/// main actor.
+nonisolated final class ComposeSessionHandler: NSObject, MEComposeSessionHandler, @unchecked Sendable {
 
     // MARK: - Session lifecycle
 
@@ -218,6 +224,7 @@ class ComposeSessionHandler: NSObject, MEComposeSessionHandler {
 
     // MARK: - View controller
 
+    @MainActor
     func viewController(for session: MEComposeSession) -> MEExtensionViewController {
         let state = ComposeStateStore.shared.state(for: session.sessionID) ?? ComposeStateStore.shared.register(session)
         return ComposeSessionViewController(state: state)
