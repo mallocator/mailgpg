@@ -5,8 +5,8 @@ GnuPG over XPC. README.md lists what the fork changes; SETUP.md the remaining fi
 
 ## Commands
 - Setup once per clone: `brew install gnupg pinentry-mac swiftlint jscpd`.
-- Check (the hook runs it): `swiftlint lint --strict` from the repo root (the nested MailGPGTests config only merges
-  from there).
+- Check (the hook runs it): `swiftlint lint --strict` from the repo root (the test folders' nested configs only
+  merge from there).
 - Dead code and duplication (gate.json): jscpd per commit (`.jscpd.json`, threshold today's 0.5%); `swiftlint analyze`
   over a fresh build log per push, against `.swiftlint-baseline`. Both baselines only shrink: lower them after a fix,
   never to let a finding in.
@@ -27,6 +27,9 @@ GnuPG over XPC. README.md lists what the fork changes; SETUP.md the remaining fi
 ## Rules
 - Swift 6 language mode, every target nonisolated by default: Mail calls the MailKit handlers and XPC calls
   `GPGServiceImpl` off the main thread, and Swift 6 crashes a main-actor method called there. Mark only UI
-  `@MainActor`; `XPCIsolationTests` calls the real service over XPC.
+  `@MainActor`; `XPCIsolationTests` calls the real service over XPC, `HandlerIsolationTests` the MailKit
+  handlers on a background queue.
+- `MailGPGTests` runs inside the app; `MailGPGExtensionTests` compiles the extension's and Shared's sources itself, so
+  a new Shared file goes into all three targets (app, extension, `MailGPGExtensionTests`).
 - Lenient UTF-8 decodes of headers and armour are deliberate; each `swiftlint:disable:next
   optional_data_string_conversion` says why. Strict decodes everywhere else.

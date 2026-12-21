@@ -18,6 +18,13 @@
         "identifier" : "AABB0005AABB0005AABB0005",
         "name" : "MailGPGTests"
       }
+    },
+    {
+      "target" : {
+        "containerPath" : "container:MailGPG.xcodeproj",
+        "identifier" : "E69000000000000000000001",
+        "name" : "MailGPGExtensionTests"
+      }
     }
   ],
   "version" : 1

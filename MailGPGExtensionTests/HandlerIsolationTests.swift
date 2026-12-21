@@ -1,0 +1,125 @@
+// HandlerIsolationTests.swift
+// MailGPGExtensionTests
+
+import MailKit
+import XCTest
+
+/// MailKit gives its session and message classes no public initializer, so the
+/// tests create these subclasses through `NSObject.init`. They answer without
+/// stored state, which that initializer would not set up.
+private final class FakeSession: MEComposeSession {
+    private static let id = UUID()
+
+    override var sessionID: UUID { Self.id }
+    override var mailMessage: MEMessage { makeFake(FakeMessage.self) }
+    override var composeContext: MEComposeContext { makeFake(FakeContext.self) }
+}
+
+/// No sender and no recipients, so no handler has a key to ask the helper for.
+private final class FakeMessage: MEMessage {
+    override var fromAddress: MEEmailAddress { MEEmailAddress(rawString: "") }
+    override var toAddresses: [MEEmailAddress] { [] }
+    override var ccAddresses: [MEEmailAddress] { [] }
+    override var bccAddresses: [MEEmailAddress] { [] }
+    override var allRecipientAddresses: [MEEmailAddress] { [] }
+    override var headers: [String: [String]]? { nil }
+    override var rawData: Data? { nil }
+}
+
+/// `shouldEncrypt` keeps the annotations from listing the local keys, which
+/// would call the installed helper.
+private final class FakeContext: MEComposeContext {
+    override var shouldSign: Bool { false }
+    override var shouldEncrypt: Bool { true }
+}
+
+private func makeFake<T: NSObject>(_ type: T.Type) -> T {
+    (type as NSObject.Type).init() as! T
+}
+
+/// Mail creates the extension and calls its handlers on XPC queues, never the
+/// main thread. In Swift 6 a main-actor method checks its thread at runtime, so
+/// a handler that became main-actor crashes the test process here (MGP-68).
+///
+/// The check sits in the Objective-C entry points Mail uses, so main-actor
+/// protocols are called by selector: a direct Swift call would not compile.
+final class HandlerIsolationTests: XCTestCase {
+
+    private func onXPCQueue(_ body: @escaping @Sendable () -> Void) {
+        let returned = expectation(description: "handlers returned")
+        DispatchQueue(label: "HandlerIsolationTests.xpc").async {
+            dispatchPrecondition(condition: .notOnQueue(.main))
+            body()
+            returned.fulfill()
+        }
+        wait(for: [returned], timeout: 10)
+    }
+
+    func testMailExtensionHandsOutHandlers() {
+        onXPCQueue {
+            let mailExtension = (MailExtension.self as NSObject.Type).init()
+            let session = makeFake(FakeSession.self)
+
+            let compose = mailExtension.perform(#selector(MEExtension.handler(for:)), with: session)
+            XCTAssertTrue(compose?.takeUnretainedValue() is ComposeSessionHandler)
+            let actions = mailExtension.perform(#selector(MEExtension.handlerForMessageActions))
+            XCTAssertTrue(actions?.takeUnretainedValue() is MessageActionHandler)
+            let security = mailExtension.perform(#selector(MEExtension.handlerForMessageSecurity))
+            XCTAssertTrue(security?.takeUnretainedValue() is MessageSecurityHandler)
+        }
+    }
+
+    func testComposeSessionHandlerAnswers() {
+        let annotated = expectation(description: "addresses annotated")
+        let sendAllowed = expectation(description: "send allowed")
+        onXPCQueue {
+            let handler = (ComposeSessionHandler.self as NSObject.Type).init()
+            let session = makeFake(FakeSession.self)
+
+            _ = handler.perform(#selector(MEComposeSessionHandler.mailComposeSessionDidBegin(_:)), with: session)
+            XCTAssertNotNil(ComposeStateStore.shared.state(for: session.sessionID))
+
+            let headers = handler.perform(
+                #selector(MEComposeSessionHandler.additionalHeaders(for:)), with: session)?
+                .takeUnretainedValue() as? [String: [String]]
+            XCTAssertEqual(headers?["X-MailGPG-SessionID"], [session.sessionID.uuidString])
+
+            let annotations: @convention(block) (NSDictionary) -> Void = { _ in annotated.fulfill() }
+            _ = handler.perform(
+                #selector(MEComposeSessionHandler.annotateAddressesForSession(_:completion:)),
+                with: session, with: annotations)
+
+            let sendError: @convention(block) (NSError?) -> Void = { error in
+                XCTAssertNil(error)
+                sendAllowed.fulfill()
+            }
+            _ = handler.perform(
+                #selector(MEComposeSessionHandler.allowMessageSendForSession(_:completion:)),
+                with: session, with: sendError)
+
+            _ = handler.perform(#selector(MEComposeSessionHandler.mailComposeSessionDidEnd(_:)), with: session)
+            XCTAssertNil(ComposeStateStore.shared.state(for: session.sessionID))
+        }
+        wait(for: [annotated, sendAllowed], timeout: 10)
+    }
+
+    func testMessageSecurityHandlerAnswers() {
+        // A known answer keeps getEncodingStatus from pinging the helper.
+        HostAppReachability.shared.isAvailable = true
+        let statusGiven = expectation(description: "encoding status given")
+        let encoded = expectation(description: "encode answered")
+        onXPCQueue {
+            let handler: any MEMessageEncoder & MEMessageDecoder = MessageSecurityHandler()
+            let message = makeFake(FakeMessage.self)
+            let context = makeFake(FakeContext.self)
+
+            handler.getEncodingStatus(for: message, composeContext: context) { _ in statusGiven.fulfill() }
+            handler.encode(message, composeContext: context) { result in
+                XCTAssertNotNil(result.encryptionError, "a message without data can't be encrypted")
+                encoded.fulfill()
+            }
+            XCTAssertNil(handler.decodedMessage(forMessageData: Data("Subject: plain\r\n\r\nHello".utf8)))
+        }
+        wait(for: [statusGiven, encoded], timeout: 10)
+    }
+}
