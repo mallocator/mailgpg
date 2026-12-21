@@ -8,15 +8,7 @@ private let log = Logger(subsystem: "net.pyxzl.mailgpg", category: "compose")
 
 extension MEEmailAddress {
     /// Bare email address, stripped of any RFC 2822 display name and angle brackets.
-    /// e.g. "Marcel Haupt <marcel.haupt@proton.me>" → "marcel.haupt@proton.me"
-    var bareAddress: String {
-        let raw = rawString.trimmingCharacters(in: .whitespaces)
-        if let lt = raw.firstIndex(of: "<"),
-           let gt = raw.lastIndex(of: ">"), lt < gt {
-            return String(raw[raw.index(after: lt)..<gt]).lowercased()
-        }
-        return raw.lowercased()
-    }
+    var bareAddress: String { IncomingMessage.bareAddress(rawString) }
 }
 
 class ComposeSessionHandler: NSObject, MEComposeSessionHandler {

@@ -1,0 +1,119 @@
+// IncomingMessageTests.swift
+// MailGPGTests
+
+import XCTest
+@testable import MailGPG
+
+/// Pins the sender check and the header parsing behind it (MGP-66).
+final class IncomingMessageTests: XCTestCase {
+
+    // MARK: - Bare address
+
+    func testBareAddressStripsDisplayName() {
+        XCTAssertEqual(IncomingMessage.bareAddress("Marcel Haupt <marcel.haupt@proton.me>"), "marcel.haupt@proton.me")
+    }
+
+    func testBareAddressOfBareAddress() {
+        XCTAssertEqual(IncomingMessage.bareAddress("  ravi@example.com "), "ravi@example.com")
+    }
+
+    func testBareAddressLowercases() {
+        XCTAssertEqual(IncomingMessage.bareAddress("Ravi <Ravi@Example.COM>"), "ravi@example.com")
+    }
+
+    func testFromAddressTakesTheFirstOfAList() {
+        XCTAssertEqual(IncomingMessage.fromAddress(inHeaderValue: "a@example.com, Bob <b@example.com>"), "a@example.com")
+    }
+
+    // MARK: - RFC 2047
+
+    func testDecodeMIMEWordsQ() {
+        XCTAssertEqual(IncomingMessage.decodeMIMEWords("=?UTF-8?Q?verschl=C3=BCsselter_Betreff?="), "verschlüsselter Betreff")
+    }
+
+    func testDecodeMIMEWordsB() {
+        XCTAssertEqual(IncomingMessage.decodeMIMEWords("=?UTF-8?B?w5xsaQ==?= <ueli@example.com>"), "Üli <ueli@example.com>")
+    }
+
+    func testDecodeMIMEWordsLeavesPlainTextAlone() {
+        XCTAssertEqual(IncomingMessage.decodeMIMEWords("Plain subject"), "Plain subject")
+    }
+
+    // MARK: - Sender check
+
+    private let alice = Signer(email: "alice@example.com", keyID: "AABBCCDD",
+                               fingerprint: "AABBCCDD112233441122334411223344AABBCCDD", trustLevel: .full,
+                               emails: ["alice@example.com", "alice@work.example"],
+                               addressValidity: ["alice@example.com": .full, "alice@work.example": .marginal])
+
+    private func message(from headers: [String]) -> Data {
+        Data((headers.map { "From: \($0)" } + ["Subject: test", "", "body"]).joined(separator: "\r\n").utf8)
+    }
+
+    private func check(_ status: SecurityStatus, from headers: [String]) -> SecurityStatus {
+        IncomingMessage.checkSignerMatchesSender(status, messageData: message(from: headers))
+    }
+
+    private func assertInvalid(_ status: SecurityStatus, file: StaticString = #filePath, line: UInt = #line) {
+        guard case .signatureInvalid = status else {
+            return XCTFail("expected signatureInvalid, got \(status)", file: file, line: line)
+        }
+    }
+
+    func testSenderWithDisplayNameMatches() {
+        XCTAssertEqual(check(.signed(signers: [alice]), from: ["Alice <alice@example.com>"]),
+                       .signed(signers: [alice.vouching(for: "alice@example.com")]))
+    }
+
+    func testBareSenderMatches() {
+        XCTAssertEqual(check(.signed(signers: [alice]), from: ["alice@example.com"]),
+                       .signed(signers: [alice.vouching(for: "alice@example.com")]))
+    }
+
+    func testUppercaseSenderMatches() {
+        XCTAssertEqual(check(.signed(signers: [alice]), from: ["Alice <ALICE@Example.com>"]),
+                       .signed(signers: [alice.vouching(for: "alice@example.com")]))
+    }
+
+    func testBEncodedDisplayNameMatches() {
+        XCTAssertEqual(check(.signed(signers: [alice]), from: ["=?UTF-8?B?w4FsaWNl?= <alice@example.com>"]),
+                       .signed(signers: [alice.vouching(for: "alice@example.com")]))
+    }
+
+    func testQEncodedDisplayNameMatches() {
+        XCTAssertEqual(check(.signed(signers: [alice]), from: ["=?UTF-8?Q?=C3=81lice_M=C3=BCller?= <alice@example.com>"]),
+                       .signed(signers: [alice.vouching(for: "alice@example.com")]))
+    }
+
+    /// The trust shown is the secondary user ID's, not the key's.
+    func testSecondaryUserIDMatches() {
+        let status = check(.signed(signers: [alice]), from: ["Alice <alice@work.example>"])
+        XCTAssertEqual(status, .signed(signers: [alice.vouching(for: "alice@work.example")]))
+        guard case .signed(let signers) = status else { return XCTFail("expected signed") }
+        XCTAssertEqual(signers.first?.trustLevel, .marginal)
+    }
+
+    func testEncryptedStatusStaysEncrypted() {
+        XCTAssertEqual(check(.encrypted(signers: [alice]), from: ["Alice <alice@example.com>"]),
+                       .encrypted(signers: [alice.vouching(for: "alice@example.com")]))
+    }
+
+    func testSignerMismatchIsInvalid() {
+        XCTAssertEqual(check(.signed(signers: [alice]), from: ["Bank <service@bank.example>"]),
+                       .signatureInvalid(reason: "Signed by alice@example.com, but this message claims to be from "
+                                         + "service@bank.example. The signature does not authenticate the sender."))
+    }
+
+    func testNoFromIsInvalid() {
+        assertInvalid(check(.signed(signers: [alice]), from: []))
+    }
+
+    func testTwoFromHeadersAreInvalid() {
+        assertInvalid(check(.signed(signers: [alice]), from: ["alice@example.com", "alice@example.com"]))
+    }
+
+    func testUnsignedStatusPassesUnchecked() {
+        XCTAssertEqual(check(.encrypted(signers: []), from: []), .encrypted(signers: []))
+        XCTAssertEqual(check(.plain, from: []), .plain)
+    }
+}

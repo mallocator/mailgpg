@@ -447,46 +447,6 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
         RawMessage.headerValues(name, in: data).first
     }
 
-    /// Decode RFC 2047 encoded words (e.g. `=?UTF-8?Q?verschl=C3=BCsselter?=`) in a header value.
-    private nonisolated static func decodeMIMEWords(_ value: String) -> String {
-        let pattern = #"=\?([^?]+)\?([BbQq])\?([^?]*)\?="#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return value }
-        var result = value
-        for match in regex.matches(in: value, range: NSRange(value.startIndex..., in: value)).reversed() {
-            guard let fullRange    = Range(match.range,        in: value),
-                  let charsetRange = Range(match.range(at: 1), in: value),
-                  let encRange     = Range(match.range(at: 2), in: value),
-                  let textRange    = Range(match.range(at: 3), in: value) else { continue }
-            let charset  = String(value[charsetRange])
-            let encoding = String(value[encRange]).uppercased()
-            let text     = String(value[textRange])
-            let strEnc   = String.Encoding(rawValue:
-                CFStringConvertEncodingToNSStringEncoding(
-                    CFStringConvertIANACharSetNameToEncoding(charset as CFString)))
-            var data: Data?
-            if encoding == "B" {
-                data = Data(base64Encoded: text, options: .ignoreUnknownCharacters)
-            } else { // Q-encoding: walk bytes, _ is space, =XX is hex byte
-                var bytes = [UInt8](); var i = text.startIndex
-                while i < text.endIndex {
-                    if text[i] == "=", let j = text.index(i, offsetBy: 3, limitedBy: text.endIndex),
-                       let byte = UInt8(String(text[text.index(after: i)..<j]), radix: 16) {
-                        bytes.append(byte); i = j
-                    } else {
-                        bytes.append(text[i] == "_" ? 0x20 : text[i].asciiValue ?? 0x3F)
-                        i = text.index(after: i)
-                    }
-                }
-                data = Data(bytes)
-            }
-            if let data, let decoded = String(data: data, encoding: strEnc),
-               let wordRange = result.range(of: String(value[fullRange])) {
-                result.replaceSubrange(wordRange, with: decoded)
-            }
-        }
-        return result
-    }
-
     func decodedMessage(forMessageData data: Data) -> MEDecodedMessage? {
         // Detection runs BEFORE hashing, and that order matters. Nearly every
         // message Mail hands us is ordinary plaintext it is indexing; hashing
@@ -514,7 +474,7 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
         // it is the signal that decides whether we offer signing and encryption
         // when writing back to them.
         if let from = Self.headerValue("from", in: data) {
-            let sender = Self.bareEmail(inHeaderValue: Self.decodeMIMEWords(from))
+            let sender = IncomingMessage.fromAddress(inHeaderValue: IncomingMessage.decodeMIMEWords(from))
             if !sender.isEmpty { GPGService.shared.recordPGPReceived(from: sender) }
         }
 
@@ -562,11 +522,11 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
             log.debug("decodedMessage: decrypted the encrypted entity inside the signature")
             let combined = SecurityStatus.nested(decryption: decryptStatus, signature: rawStatus)
             return makeDecodedMessage(data: plaintext,
-                                      status: checkSignerMatchesSender(combined, messageData: data),
+                                      status: IncomingMessage.checkSignerMatchesSender(combined, messageData: data),
                                       wasEncrypted: decryptStatus.isDecrypted,
                                       banner: protectedSubjectBanner(outer: data, plaintext: plaintext))
         }
-        return makeDecodedMessage(data: data, status: checkSignerMatchesSender(rawStatus, messageData: data))
+        return makeDecodedMessage(data: data, status: IncomingMessage.checkSignerMatchesSender(rawStatus, messageData: data))
     }
 
     /// gpg --verify of a detached signature. A signature gpg rejects is
@@ -601,7 +561,7 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
             }
             // Check against the envelope's From — that is the address
             // Mail displays, and therefore the claim being made.
-            let status = checkSignerMatchesSender(rawStatus, messageData: data)
+            let status = IncomingMessage.checkSignerMatchesSender(rawStatus, messageData: data)
             return makeDecodedMessage(data: plaintext, status: status,
                                       wasEncrypted: decryptStatus.isDecrypted,
                                       banner: protectedSubjectBanner(outer: data, plaintext: plaintext))
@@ -622,7 +582,7 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
               let outerSubject = headerValue("subject", in: outer),
               outerSubject == "...", inner != outerSubject else { return nil }
         return MEDecodedMessageBanner(
-            title: "🔒 Subject: \(decodeMIMEWords(inner))",
+            title: "🔒 Subject: \(IncomingMessage.decodeMIMEWords(inner))",
             primaryActionTitle: "",
             dismissable: false)
     }
@@ -630,65 +590,6 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
     /// - Parameter wasEncrypted: `true` when returning decrypted plaintext,
     ///   so `MEMessageSecurityInformation.isEncrypted` is set correctly even
     ///   when the status isn't `.encrypted` (e.g. `.signed` after decrypt).
-    /// Bare address out of a raw `From:` header value.
-    /// "Ravi <ravi@example.com>" and "ravi@example.com" both yield the address.
-    private nonisolated static func bareEmail(inHeaderValue value: String) -> String {
-        let first = value.components(separatedBy: ",").first ?? value
-        if let lt = first.firstIndex(of: "<"), let gt = first.lastIndex(of: ">"), lt < gt {
-            return String(first[first.index(after: lt)..<gt])
-                .trimmingCharacters(in: .whitespaces).lowercased()
-        }
-        return first.trimmingCharacters(in: .whitespaces).lowercased()
-    }
-
-    /// A valid signature proves someone held a private key. It does not prove
-    /// that someone is the sender. Mail renders any verified signature as a
-    /// signed badge, so without this check a message claiming to come from your
-    /// bank, signed by a key its author generated ten minutes ago, reads as
-    /// authenticated — the signer's address is shown, but as small print beside
-    /// a reassuring badge.
-    ///
-    /// When the address the message claims to come from is none of the signing
-    /// key's live user IDs — primary or not — the signature is reported as
-    /// invalid with both addresses named.
-    /// Encryption status is unaffected: `makeDecodedMessage` still marks the
-    /// message encrypted via `wasEncrypted`, so only the signature badge drops.
-    nonisolated static func checkSignerMatchesSender(_ status: SecurityStatus,
-                                                     messageData: Data) -> SecurityStatus {
-        let signers: [Signer]
-        switch status {
-        case .signed(let s), .encrypted(let s): signers = s
-        default: return status
-        }
-        guard !signers.isEmpty else { return status }
-
-        // A signature without a sender to check it against authenticates
-        // nothing Mail shows: no From, two From headers, or one that yields
-        // no address all report invalid rather than passing unchecked.
-        let fromHeaders = RawMessage.headerValues("from", in: messageData)
-        let from = fromHeaders.count == 1 ? bareEmail(inHeaderValue: decodeMIMEWords(fromHeaders[0])) : ""
-        guard !from.isEmpty else {
-            log.error("signed message without a single usable From address — signature will be reported as invalid")
-            return .signatureInvalid(
-                reason: "This message has no single sender address, so the signature does not authenticate it.")
-        }
-
-        // Trust is the validity of the user ID carrying From, not the key's:
-        // a key verified for one address can carry anyone's address unverified.
-        if signers.contains(where: { $0.hasAddress(from) }) {
-            let vouching = signers.map { $0.vouching(for: from) }
-            if case .encrypted = status { return .encrypted(signers: vouching) }
-            return .signed(signers: vouching)
-        }
-
-        let named = signers.map(\.email).filter { !$0.isEmpty }
-        let signerList = named.isEmpty ? "an unidentified key" : named.joined(separator: ", ")
-        log.error("signer/sender mismatch — signature will be reported as invalid")
-        return .signatureInvalid(
-            reason: "Signed by \(signerList), but this message claims to be from \(from). "
-                  + "The signature does not authenticate the sender.")
-    }
-
     static nonisolated func makeDecodedMessage(data: Data, status: SecurityStatus, wasEncrypted: Bool = false, banner: MEDecodedMessageBanner? = nil) -> MEDecodedMessage? {
         let meSigners: [MEMessageSigner] = {
             switch status {
