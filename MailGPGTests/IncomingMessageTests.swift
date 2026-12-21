@@ -21,8 +21,33 @@ final class IncomingMessageTests: XCTestCase {
         XCTAssertEqual(IncomingMessage.bareAddress("Ravi <Ravi@Example.COM>"), "ravi@example.com")
     }
 
-    func testFromAddressTakesTheFirstOfAList() {
-        XCTAssertEqual(IncomingMessage.fromAddress(inHeaderValue: "a@example.com, Bob <b@example.com>"), "a@example.com")
+    /// A From with two mailboxes names no single sender (MGP-67).
+    func testFromAddressOfAListIsEmpty() {
+        XCTAssertEqual(IncomingMessage.fromAddress(inHeaderValue: "a@example.com, Bob <b@example.com>"), "")
+    }
+
+    /// Outlook-style "Last, First" display names: the comma sits inside the quotes (MGP-67).
+    func testFromAddressKeepsAQuotedComma() {
+        XCTAssertEqual(IncomingMessage.fromAddress(inHeaderValue: #""Doe, John" <John@Example.com>"#), "john@example.com")
+    }
+
+    func testFromAddressKeepsAnEscapedQuoteInAQuotedName() {
+        XCTAssertEqual(IncomingMessage.fromAddress(inHeaderValue: #""Doe \"JD\", John" <john@example.com>"#),
+                       "john@example.com")
+    }
+
+    func testFromAddressIgnoresAnglesInAQuotedName() {
+        XCTAssertEqual(IncomingMessage.fromAddress(inHeaderValue: #""Eve <alice@example.com>" <eve@example.com>"#),
+                       "eve@example.com")
+    }
+
+    func testFromAddressKeepsACommaInAComment() {
+        XCTAssertEqual(IncomingMessage.fromAddress(inHeaderValue: "john@example.com (Doe, John)"), "john@example.com")
+    }
+
+    func testFromAddressKeepsAnEncodedWordWithAComma() {
+        XCTAssertEqual(IncomingMessage.fromAddress(inHeaderValue: "=?UTF-8?Q?Doe=2C_John?= <john@example.com>"),
+                       "john@example.com")
     }
 
     // MARK: - RFC 2047
@@ -110,6 +135,20 @@ final class IncomingMessageTests: XCTestCase {
 
     func testTwoFromHeadersAreInvalid() {
         assertInvalid(check(.signed(signers: [alice]), from: ["alice@example.com", "alice@example.com"]))
+    }
+
+    func testQuotedCommaInDisplayNameMatches() {
+        XCTAssertEqual(check(.signed(signers: [alice]), from: [#""Smith, Alice" <alice@example.com>"#]),
+                       .signed(signers: [alice.vouching(for: "alice@example.com")]))
+    }
+
+    func testEncodedCommaInDisplayNameMatches() {
+        XCTAssertEqual(check(.signed(signers: [alice]), from: ["=?UTF-8?Q?Smith=2C_Alice?= <alice@example.com>"]),
+                       .signed(signers: [alice.vouching(for: "alice@example.com")]))
+    }
+
+    func testTwoMailboxesInOneFromAreInvalid() {
+        assertInvalid(check(.signed(signers: [alice]), from: ["alice@example.com, bob@example.com"]))
     }
 
     func testUnsignedStatusPassesUnchecked() {

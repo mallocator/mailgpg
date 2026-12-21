@@ -24,14 +24,42 @@ nonisolated enum IncomingMessage {
         return value.trimmingCharacters(in: .whitespaces).lowercased()
     }
 
-    /// Bare address out of a raw `From:` header value: the `bareAddress` of
-    /// everything before the first comma, so a list yields its first address.
-    /// "Ravi <ravi@example.com>" and "ravi@example.com" both yield the address.
+    /// Bare address out of a raw `From:` header value, or "" unless it holds
+    /// exactly one mailbox. "Ravi <ravi@example.com>", "ravi@example.com" and
+    /// "\"Doe, Ravi\" <ravi@example.com>" all yield the address; a list of two
+    /// mailboxes yields "".
     ///
-    /// The comma split is naive: a quoted display name with a comma in it
-    /// ("Doe, Jane" <jane@example.com>) is cut at that comma (MGP-67).
+    /// Commas and angle brackets inside quoted strings and comments are not
+    /// syntax (RFC 5322 3.2.4, 3.2.2). Pass the raw value, not one run through
+    /// `decodeMIMEWords`: an encoded word can decode to a comma.
     static func fromAddress(inHeaderValue value: String) -> String {
-        bareAddress(value.components(separatedBy: ",").first ?? value)
+        var mailboxes = [String](), current = "", angleAddr: String?
+        var inQuote = false, escaped = false, commentDepth = 0, inAngle = false
+        func endMailbox() {
+            let mailbox = angleAddr ?? current
+            if !mailbox.trimmingCharacters(in: .whitespaces).isEmpty { mailboxes.append(mailbox) }
+            current = ""; angleAddr = nil
+        }
+        for char in value {
+            if escaped { escaped = false; continue }
+            if inQuote || commentDepth > 0, char == "\\" { escaped = true; continue }
+            if inQuote { if char == "\"" { inQuote = false }; continue }
+            if commentDepth > 0 {
+                if char == "(" { commentDepth += 1 } else if char == ")" { commentDepth -= 1 }
+                continue
+            }
+            switch char {
+            case "\"": inQuote = true
+            case "(": commentDepth = 1
+            case "<": inAngle = true; angleAddr = ""
+            case ">": inAngle = false
+            case "," where !inAngle: endMailbox()
+            default:
+                if inAngle { angleAddr?.append(char) } else { current.append(char) }
+            }
+        }
+        endMailbox()
+        return mailboxes.count == 1 ? bareAddress(mailboxes[0]) : ""
     }
 
     /// Decode RFC 2047 encoded words (e.g. `=?UTF-8?Q?verschl=C3=BCsselter?=`) in a header value.
@@ -96,9 +124,9 @@ nonisolated enum IncomingMessage {
 
         // A signature without a sender to check it against authenticates
         // nothing Mail shows: no From, two From headers, or one that yields
-        // no address all report invalid rather than passing unchecked.
+        // no address or two all report invalid rather than passing unchecked.
         let fromHeaders = RawMessage.headerValues("from", in: messageData)
-        let from = fromHeaders.count == 1 ? fromAddress(inHeaderValue: decodeMIMEWords(fromHeaders[0])) : ""
+        let from = fromHeaders.count == 1 ? fromAddress(inHeaderValue: fromHeaders[0]) : ""
         guard !from.isEmpty else {
             incomingLog.error("signed message without a single usable From address — signature will be reported as invalid")
             return .signatureInvalid(

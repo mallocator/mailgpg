@@ -474,7 +474,7 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
         // it is the signal that decides whether we offer signing and encryption
         // when writing back to them.
         if let from = Self.headerValue("from", in: data) {
-            let sender = IncomingMessage.fromAddress(inHeaderValue: IncomingMessage.decodeMIMEWords(from))
+            let sender = IncomingMessage.fromAddress(inHeaderValue: from)
             if !sender.isEmpty { GPGService.shared.recordPGPReceived(from: sender) }
         }
 
