@@ -409,4 +409,29 @@ extension GPGServiceImpl {
         }
         return nil
     }
+
+    /// The `micalg` value (RFC 3156 §5) for a signature gpg just made, from
+    /// `[GNUPG:] SIG_CREATED <type> <key algorithm> <hash> …`.
+    ///
+    /// The header has room for one hash. A `local-user` in gpg.conf adds a
+    /// signature of its own; gpg makes the one for the key we passed last, so
+    /// the last line counts. A missing line or a hash without a name here is
+    /// an error: a wrong name can make the recipient reject the signature.
+    func micalg(fromSignStatus status: String) throws -> String {
+        let hash = status.components(separatedBy: "\n")
+            .last { statusKeyword(of: $0) == "SIG_CREATED" }?
+            .components(separatedBy: " ").dropFirst(4).first
+        switch hash {
+        case "1": return "pgp-md5"
+        case "2": return "pgp-sha1"
+        case "3": return "pgp-ripemd160"
+        case "8": return "pgp-sha256"
+        case "9": return "pgp-sha384"
+        case "10": return "pgp-sha512"
+        case "11": return "pgp-sha224"
+        default:
+            throw GPGXPCError.make(.gpgFailed, message: "Cannot sign: gpg used a hash algorithm "
+                + "MailGPG does not know (number \(hash ?? "missing")).")
+        }
+    }
 }

@@ -235,7 +235,8 @@ that were encrypted and signed like its text, also under a non-ASCII name; mail 
 gateways, whose armour is base64-encoded, is decrypted; an encrypted message
 that cannot be decrypted says why instead of showing the raw block; a verified
 signature is no longer also shown as a `signature.asc` attachment, which could
-hang Mail on send and lose the message; an encrypted send needs
+hang Mail on send and lose the message; signed mail names the hash gpg used in
+its header (`micalg`) instead of always SHA-256; an encrypted send needs
 a resolved key for every To, Cc and Bcc address and fails otherwise, instead of
 going out encrypted to fewer people, as old ciphertext after an edit, or as
 plaintext.

@@ -321,13 +321,14 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
             // Mail.app compatibility) — SMTP transport restores the CRLF.
             let signedPartData = normalizeLineEndings(in: signedPart, to: "\r\n")
             log.info("sign: signed part size=\(signedPartData.count) bytes (CRLF canonical), invoking gpg --detach-sign…")
-            let (sigData, stderr, code) = try gpg(
+            let (sigData, stderr, status, code) = try gpgWithStatus(
                 ["--detach-sign", "--armor", "--batch", "--yes",
                  "--local-user", signerKeyID],
                 input: signedPartData)
             if code == 0 {
                 log.info("sign: succeeded, sig size=\(sigData.count) bytes")
-                reply(buildSignedMessage(original: data, signedPart: signedPart, signature: sigData), nil)
+                reply(buildSignedMessage(original: data, signedPart: signedPart, signature: sigData,
+                                         micalg: try micalg(fromSignStatus: status)), nil)
             } else {
                 let msg = signError(code: code, stderr: stderr)
                 log.error("sign: gpg failed with exit=\(code)")

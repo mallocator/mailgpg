@@ -117,6 +117,75 @@ final class GPGCryptoTests: XCTestCase {
                         "The detached signature must be present")
     }
 
+    // MARK: - micalg names the hash gpg used
+
+    /// Signs `testMessage` and returns the header's `micalg` with the digest
+    /// numbers `gpg --list-packets` finds in the signature, in packet order.
+    private func signedHash(signer: String) throws -> (micalg: String, digests: [String]) {
+        var signed: Data?
+        let sem = DispatchSemaphore(value: 0)
+        svc.sign(data: Self.testMessage, signerKeyID: signer) { data, error in
+            XCTAssertNil(error, "Sign error: \(String(describing: error))")
+            signed = data
+            sem.signal()
+        }
+        sem.wait()
+        let message = try XCTUnwrap(signed.flatMap { String(data: $0, encoding: .utf8) })
+        let micalg = try XCTUnwrap(message.components(separatedBy: "micalg=\"").dropFirst().first?
+            .components(separatedBy: "\"").first)
+        let start = try XCTUnwrap(message.range(of: "-----BEGIN PGP SIGNATURE-----"))
+        let end = try XCTUnwrap(message.range(of: "-----END PGP SIGNATURE-----"))
+        let armor = String(message[start.lowerBound..<end.upperBound]) + "\n"
+        let (packets, stderr, code) = try homedir.run(["--list-packets"], input: Data(armor.utf8))
+        XCTAssertEqual(code, 0, stderr)
+        let digests = try XCTUnwrap(String(data: packets, encoding: .utf8))
+            .components(separatedBy: "digest algo ").dropFirst()
+            .map { String($0.prefix { $0.isNumber }) }
+        return (micalg, digests)
+    }
+
+    /// Adds a key of gpg's default type (ed25519, signs with SHA-512).
+    private func addDefaultTypeKey() throws -> String {
+        let (_, stderr, code) = try homedir.run(
+            ["--batch", "--passphrase", "", "--status-fd", "2", "--quick-gen-key", "default-type@example.com"])
+        XCTAssertEqual(code, 0, stderr)
+        let created = try XCTUnwrap(stderr.components(separatedBy: "\n").first { $0.contains("KEY_CREATED") })
+        return try XCTUnwrap(created.components(separatedBy: " ").last)
+    }
+
+    private func writeGPGConf(_ text: String) throws {
+        try text.write(toFile: homedir.path + "/gpg.conf", atomically: true, encoding: .utf8)
+    }
+
+    func testSign_micalgOfADefaultTypeKeyIsSHA512() throws {
+        let (micalg, digests) = try signedHash(signer: addDefaultTypeKey())
+        XCTAssertEqual(digests, ["10"])
+        XCTAssertEqual(micalg, "pgp-sha512")
+    }
+
+    func testSign_micalgOfAnRSAKeyIsSHA256() throws {
+        let (micalg, digests) = try signedHash(signer: homedir.fingerprint)
+        XCTAssertEqual(digests, ["8"])
+        XCTAssertEqual(micalg, "pgp-sha256")
+    }
+
+    func testSign_micalgFollowsPersonalDigestPreferences() throws {
+        try writeGPGConf("personal-digest-preferences SHA384\n")
+        let (micalg, digests) = try signedHash(signer: homedir.fingerprint)
+        XCTAssertEqual(digests, ["9"])
+        XCTAssertEqual(micalg, "pgp-sha384")
+    }
+
+    /// A `local-user` in gpg.conf adds a second signature. The header has
+    /// room for one hash: that of the key picked in Mail.
+    func testSign_micalgIsThePickedKeysWhenGPGConfAddsASigner() throws {
+        let other = try addDefaultTypeKey()
+        try writeGPGConf("local-user \(other)\n")
+        let (micalg, digests) = try signedHash(signer: homedir.fingerprint)
+        XCTAssertEqual(digests.sorted(), ["10", "8"])
+        XCTAssertEqual(micalg, "pgp-sha256")
+    }
+
     // MARK: - Encrypt / Decrypt
 
     func testEncryptDecryptRoundTrip() throws {

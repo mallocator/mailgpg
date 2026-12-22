@@ -710,4 +710,23 @@ final class ParsingTests: XCTestCase {
         XCTAssertFalse(svc.hasStatus("DECRYPTION_OKAY",
                                      in: "[GNUPG:] BADSIG 1122334455667788 x [GNUPG:] DECRYPTION_OKAY\n"))
     }
+
+    // MARK: - micalg from SIG_CREATED
+
+    func testMicalg_namesTheReportedHash() throws {
+        let names = ["1": "pgp-md5", "2": "pgp-sha1", "3": "pgp-ripemd160", "8": "pgp-sha256",
+                     "9": "pgp-sha384", "10": "pgp-sha512", "11": "pgp-sha224"]
+        for (hash, name) in names {
+            let status = "[GNUPG:] BEGIN_SIGNING H\(hash)\n[GNUPG:] SIG_CREATED D 22 \(hash) 00 1797980842 CAD344CA\n"
+            XCTAssertEqual(try svc.micalg(fromSignStatus: status), name)
+        }
+    }
+
+    func testMicalg_unknownOrMissingHashIsAnError() {
+        for status in ["[GNUPG:] SIG_CREATED D 22 99 00 1797980842 CAD344CA\n", "[GNUPG:] SIG_CREATED D\n", ""] {
+            XCTAssertThrowsError(try svc.micalg(fromSignStatus: status)) { error in
+                XCTAssertTrue(error.localizedDescription.contains("hash algorithm"), "\(error)")
+            }
+        }
+    }
 }

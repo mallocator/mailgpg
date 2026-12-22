@@ -486,9 +486,10 @@ final class MIMEHelpersTests: XCTestCase {
         let (headers, body) = svc.splitMessage(original)
         let signed = String(data: svc.buildSignedMessage(original: original,
                                                          signedPart: svc.buildSignedPart(rawHeaders: headers, body: body),
-                                                         signature: Data("SIG".utf8)),
+                                                         signature: Data("SIG".utf8), micalg: "pgp-sha512"),
                             encoding: .utf8) ?? ""
         XCTAssertTrue(signed.contains("Subject: Invoice"), signed)
+        XCTAssertTrue(signed.contains("micalg=\"pgp-sha512\""), signed)
         XCTAssertFalse(signed.contains("Subject: ..."), signed)
     }
 

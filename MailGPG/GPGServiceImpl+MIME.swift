@@ -210,7 +210,8 @@ extension GPGServiceImpl {
         return partData
     }
 
-    func buildSignedMessage(original: Data, signedPart: Data, signature: Data) -> Data {
+    /// `micalg` names the hash the signature was made with: `micalg(fromSignStatus:)`.
+    func buildSignedMessage(original: Data, signedPart: Data, signature: Data, micalg: String) -> Data {
         let boundary = "MailGPGSig_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
         let (rawHeaders, _) = splitMessage(original)
 
@@ -229,7 +230,7 @@ extension GPGServiceImpl {
         //   4. Ensure MIME-Version: 1.0 is present.
         var headers = setHeader(
             "Content-Type",
-            to: "multipart/signed; micalg=\"pgp-sha256\";" +
+            to: "multipart/signed; micalg=\"\(micalg)\";" +
                 " protocol=\"application/pgp-signature\"; boundary=\"\(boundary)\"",
             in: rawHeaders)
         if origCTE != nil {
