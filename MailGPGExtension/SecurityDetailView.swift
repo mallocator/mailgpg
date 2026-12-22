@@ -129,10 +129,14 @@ private struct SignerRow: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
-            Text("Fingerprint: \(signer.fingerprint)")
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
-                .textSelection(.enabled)
+            if let fingerprint = signer.fullFingerprint {
+                Text("Fingerprint: \(fingerprint)")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .textSelection(.enabled)
+                    // Wraps in a narrow sheet: a cut fingerprint can't be compared.
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(8)
         .background(.quaternary)
@@ -226,14 +230,14 @@ private struct LabeledRow: View {
 
 #Preview("Encrypted + signed") {
     SecurityDetailView(status: .encrypted(signers: [
-        Signer(email: "alice@example.com", keyID: "AB12CD34", fingerprint: "AB12CD34EF5678901234567890ABCDEF01234567", trustLevel: .full),
-        Signer(email: "bob@example.com",   keyID: "FF001122", fingerprint: "FF0011223344556677889900AABBCCDDEEFF0011", trustLevel: .unknown),
+        Signer(email: "alice@example.com", fingerprint: "AB12CD34EF5678901234567890ABCDEF01234567", trustLevel: .full),
+        Signer(email: "bob@example.com", fingerprint: "FF0011223344556677889900AABBCCDDEEFF0011", trustLevel: .unknown),
     ]))
 }
 
 #Preview("Signed") {
     SecurityDetailView(status: .signed(signers: [
-        Signer(email: "alice@example.com", keyID: "AB12CD34", fingerprint: "AB12CD34EF5678901234567890ABCDEF01234567", trustLevel: .ultimate),
+        Signer(email: "alice@example.com", fingerprint: "AB12CD34EF5678901234567890ABCDEF01234567", trustLevel: .ultimate),
     ]))
 }
 

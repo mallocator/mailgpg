@@ -264,7 +264,7 @@ final class ParsingTests: XCTestCase {
     }
 
     func testSignerVouchesOnlyForItsVerifiedUserID() {
-        let signer = Signer(email: "mallory@example.com", keyID: "AABBCCDD", fingerprint: "AABBCCDD",
+        let signer = Signer(email: "mallory@example.com", fingerprint: "AABBCCDD",
                             trustLevel: .full, emails: ["mallory@example.com", "alice@bank.example"],
                             addressValidity: ["mallory@example.com": .full, "alice@bank.example": .none])
         XCTAssertEqual(signer.vouching(for: "Alice@Bank.example").trustLevel, .none)
@@ -344,7 +344,7 @@ final class ParsingTests: XCTestCase {
         if case .encrypted(let signers) = status {
             XCTAssertEqual(signers.count, 1)
             XCTAssertEqual(signers[0].email,       "alice@example.com")
-            XCTAssertEqual(signers[0].keyID,       "AABBCCDD11223344")
+            XCTAssertEqual(signers[0].keyID,       "AABBCCDD")
             XCTAssertEqual(signers[0].fingerprint, "AABBCCDD112233441122334411223344AABBCCDD")
         } else {
             XCTFail("Expected .encrypted(signers:), got \(status)")
@@ -405,7 +405,7 @@ final class ParsingTests: XCTestCase {
         if case .signed(let signers) = status {
             XCTAssertEqual(signers.count, 1)
             XCTAssertEqual(signers[0].email,       "alice@example.com")
-            XCTAssertEqual(signers[0].keyID,       "AABBCCDD11223344")
+            XCTAssertEqual(signers[0].keyID,       "AABBCCDD")
             XCTAssertEqual(signers[0].fingerprint, "AABBCCDD112233441122334411223344AABBCCDD")
         } else {
             XCTFail("Expected .signed, got \(status)")
@@ -545,7 +545,7 @@ final class ParsingTests: XCTestCase {
         guard case .signed(let signers) = svc.parseVerifyStatus(status: status) else {
             return XCTFail("Expected .signed")
         }
-        XCTAssertEqual(signers.first?.keyID, "AA1E0D9C2414CED7")
+        XCTAssertEqual(signers.first?.keyID, "2414CED7")
         // A bare address with no angle brackets is a valid user ID.
         XCTAssertEqual(signers.first?.email, "sig@example.com")
         // VALIDSIG carries the full fingerprint; the short key ID is not enough.

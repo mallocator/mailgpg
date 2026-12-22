@@ -307,7 +307,7 @@ final class OutgoingMessageTests: XCTestCase {
     }
 
     private func ownSigner(trust: TrustLevel) -> Signer {
-        Signer(email: "me@x", keyID: ownKey.keyID, fingerprint: ownKey.fingerprint, trustLevel: trust,
+        Signer(email: "me@x", fingerprint: ownKey.fingerprint, trustLevel: trust,
                emails: ownKey.emails, addressValidity: ownKey.addressValidity)
     }
 

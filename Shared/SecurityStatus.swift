@@ -5,10 +5,15 @@
 struct Signer: Equatable, Codable {
     /// The address GPG names for the signature: the key's primary user ID.
     let email: String
-    /// Short key ID shown in the UI (last 8 hex chars of the fingerprint).
-    let keyID: String
-    /// Full 40-char hex fingerprint.
+    /// Full hex fingerprint, or only a key ID when gpg or Mail gave no more:
+    /// show `fullFingerprint` to the reader.
     let fingerprint: String
+    /// The fingerprint when it is a whole one: 40 hex characters or more. A key
+    /// ID must not pass for it, since readers compare it to verify a key.
+    var fullFingerprint: String? { fingerprint.count >= 40 ? fingerprint : nil }
+    /// Short key ID shown in the UI (last 8 hex chars of the fingerprint),
+    /// the same length wherever the signer comes from.
+    var keyID: String { String(fingerprint.suffix(8)) }
     /// Validity of this key in the local GPG keyring: the key's own until
     /// `vouching(for:)` narrows it to the user ID of the sender's address.
     let trustLevel: TrustLevel
@@ -30,7 +35,7 @@ struct Signer: Equatable, Codable {
     /// the message claims to come from. A key verified for one address says
     /// nothing about another user ID on it.
     func vouching(for address: String) -> Signer {
-        Signer(email: email, keyID: keyID, fingerprint: fingerprint,
+        Signer(email: email, fingerprint: fingerprint,
                trustLevel: addressValidity[address.lowercased()] ?? .unknown,
                emails: emails, addressValidity: addressValidity)
     }

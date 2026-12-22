@@ -8,7 +8,7 @@ import SwiftUI
 /// Wraps SecurityDetailView (SwiftUI) inside an MEExtensionViewController (AppKit).
 class SecurityDetailViewController: MEExtensionViewController {
 
-    private let status: SecurityStatus
+    let status: SecurityStatus
 
     init(status: SecurityStatus) {
         self.status = status

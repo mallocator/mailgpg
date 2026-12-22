@@ -76,7 +76,7 @@ final class IncomingMessageTests: XCTestCase {
 
     // MARK: - Sender check
 
-    private let alice = Signer(email: "alice@example.com", keyID: "AABBCCDD",
+    private let alice = Signer(email: "alice@example.com",
                                fingerprint: "AABBCCDD112233441122334411223344AABBCCDD", trustLevel: .full,
                                emails: ["alice@example.com", "alice@work.example"],
                                addressValidity: ["alice@example.com": .full, "alice@work.example": .marginal])

@@ -613,11 +613,13 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
     ///   so `MEMessageSecurityInformation.isEncrypted` is set correctly even
     ///   when the status isn't `.encrypted` (e.g. `.signed` after decrypt).
     static nonisolated func makeDecodedMessage(data: Data, status: SecurityStatus, wasEncrypted: Bool = false, banner: MEDecodedMessageBanner? = nil) -> MEDecodedMessage? {
+        // Mail returns the signers, or this message context, to show the details.
+        let context = try? JSONEncoder().encode(status)
         let meSigners: [MEMessageSigner] = {
             switch status {
             case .signed(let signers), .encrypted(let signers):
                 return signers.map {
-                    MEMessageSigner(emailAddresses: [MEEmailAddress(rawString: $0.email)], signatureLabel: $0.keyID, context: nil)
+                    MEMessageSigner(emailAddresses: [MEEmailAddress(rawString: $0.email)], signatureLabel: $0.keyID, context: context)
                 }
             default: return []
             }
@@ -635,7 +637,6 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
             encryptionError: { if case .decryptionFailed(let r) = status { return NSError(domain: "MailGPG", code: 2, userInfo: [NSLocalizedDescriptionKey: r]) }; return nil }()
         )
 
-        let context = try? JSONEncoder().encode(status)
         if let banner {
             return MEDecodedMessage(data: data, securityInformation: securityInfo, context: context, banner: banner)
         }
@@ -653,9 +654,10 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
             return SecurityDetailViewController(status: status)
         }
         // Fallback: build a .signed status from the signer labels MailKit provides.
+        // A label is only a key ID, so the sheet shows no fingerprint for it.
         let signers = messageSigners.compactMap { s -> Signer? in
             guard let email = s.emailAddresses.first?.rawString else { return nil }
-            return Signer(email: email, keyID: s.label, fingerprint: s.label, trustLevel: .unknown)
+            return Signer(email: email, fingerprint: s.label, trustLevel: .unknown)
         }
         return SecurityDetailViewController(status: .signed(signers: signers))
     }

@@ -216,7 +216,7 @@ nonisolated enum OutgoingMessage {
     static func sentCopyStatus(of message: Data, shouldSign: Bool, shouldEncrypt: Bool,
                                signerKey: KeyInfo?) -> SecurityStatus {
         let signer = (shouldSign ? signerKey : nil).map {
-            Signer(email: $0.email, keyID: $0.keyID, fingerprint: $0.fingerprint,
+            Signer(email: $0.email, fingerprint: $0.fingerprint,
                    trustLevel: $0.validity, emails: $0.emails, addressValidity: $0.addressValidity)
         }
         let signers = signer.map { [$0] } ?? []

@@ -124,9 +124,9 @@ final class NestedMessageTests: XCTestCase {
 
     // MARK: - Combining the layers
 
-    private static let alice = Signer(email: "alice@example.com", keyID: "AAAAAAAA",
+    private static let alice = Signer(email: "alice@example.com",
                                       fingerprint: String(repeating: "A", count: 40), trustLevel: .full)
-    private static let bob = Signer(email: "bob@example.com", keyID: "BBBBBBBB",
+    private static let bob = Signer(email: "bob@example.com",
                                     fingerprint: String(repeating: "B", count: 40), trustLevel: .full)
 
     func testNested_aFailingLayerIsTheStatus() {

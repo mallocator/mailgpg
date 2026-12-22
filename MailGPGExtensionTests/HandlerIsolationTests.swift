@@ -168,4 +168,45 @@ final class HandlerIsolationTests: XCTestCase {
         XCTAssertNil(turnedOff["Autocrypt"])
         XCTAssertEqual(turnedOff["X-MailGPG-SessionID"], [session.sessionID.uuidString])
     }
+
+    /// Mail's security header shows the label as "Signed (<label>)". It is the
+    /// short key ID for a mail read through gpg, which reports 16 characters,
+    /// and for a Sent copy, which takes the signer from the key list (MGP-98).
+    func testSignatureLabelIsTheShortKeyID() throws {
+        let fingerprint = "AABBCCDD112233441122334411223344AABBCCDD"
+        let signer = Signer(email: "alice@example.com", fingerprint: fingerprint,
+                            trustLevel: .full)
+        for status in [SecurityStatus.signed(signers: [signer]), .encrypted(signers: [signer])] {
+            let decoded = try XCTUnwrap(MessageSecurityHandler.makeDecodedMessage(data: Data(), status: status))
+            XCTAssertEqual(decoded.securityInformation.signers.map(\.label), ["AABBCCDD"], "\(status)")
+        }
+    }
+
+    /// Mail hands the signers back when the reader opens the details. They carry
+    /// the whole status, so the sheet shows the full fingerprint, the trust and
+    /// the encryption, none of which the short label holds (MGP-98).
+    @MainActor
+    func testSignersOpenTheDetailsOfTheirMessage() throws {
+        let signer = Signer(email: "alice@example.com", fingerprint: "AABBCCDD112233441122334411223344AABBCCDD",
+                            trustLevel: .full)
+        for status in [SecurityStatus.signed(signers: [signer]), .encrypted(signers: [signer])] {
+            let decoded = try XCTUnwrap(MessageSecurityHandler.makeDecodedMessage(data: Data(), status: status))
+            let controller = MessageSecurityHandler.shared.extensionViewController(
+                signers: decoded.securityInformation.signers)
+            XCTAssertEqual((controller as? SecurityDetailViewController)?.status, status)
+        }
+    }
+
+    /// Signers without a status leave only the label, a key ID.
+    @MainActor
+    func testLabelIsNotShownAsAFingerprint() throws {
+        let signer = MEMessageSigner(emailAddresses: [MEEmailAddress(rawString: "alice@example.com")],
+                                     signatureLabel: "AABBCCDD", context: nil)
+        let controller = MessageSecurityHandler.shared.extensionViewController(signers: [signer])
+        guard case .signed(let signers) = (controller as? SecurityDetailViewController)?.status else {
+            return XCTFail("Expected .signed")
+        }
+        XCTAssertEqual(signers.map(\.keyID), ["AABBCCDD"])
+        XCTAssertEqual(signers.map(\.fullFingerprint), [nil])
+    }
 }

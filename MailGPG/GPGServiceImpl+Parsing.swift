@@ -238,7 +238,7 @@ extension GPGServiceImpl {
         }
 
         let signers = pending.map { s in
-            Signer(email: s.email, keyID: s.keyID,
+            Signer(email: s.email,
                    fingerprint: fingerprintByKeyID[s.keyID] ?? s.keyID,
                    trustLevel: .unknown)
         }
@@ -318,7 +318,7 @@ extension GPGServiceImpl {
 
         if let keyID, let name {
             let fp = fingerprint ?? keyID
-            return .signed(signers: [Signer(email: name, keyID: keyID, fingerprint: fp, trustLevel: .unknown)])
+            return .signed(signers: [Signer(email: name, fingerprint: fp, trustLevel: .unknown)])
         }
         // No GOODSIG in the status output means the signature did not verify.
         // There is deliberately no fallback to scraping human-readable output —
@@ -372,7 +372,7 @@ extension GPGServiceImpl {
                 // Use validity (lsign/web-of-trust result) rather than ownertrust so the
                 // trust badge in the UI reflects whether the key has actually been verified.
                 // The extension narrows it to the sender's user ID once it knows the From.
-                return Signer(email: $0.email, keyID: $0.keyID,
+                return Signer(email: $0.email,
                               fingerprint: $0.fingerprint,
                               trustLevel: key?.validity ?? .unknown,
                               emails: key?.emails ?? [],
