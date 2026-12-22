@@ -17,7 +17,10 @@ final class ComposeStateStore: @unchecked Sendable {
     /// key details and a header of some kilobytes, no message. Dropping old ones
     /// would make a window left open for long refuse to encrypt.
     private var states: [UUID: ComposeSessionState] = [:]
-    /// The dictionary is written from Mail's compose callbacks and read from
+    /// What the last key lookup found per address (lowercased), in any window.
+    /// For deciding what to offer, never for choosing keys to encrypt to.
+    private var lookups: [String: (status: RecipientKeyStatus, key: KeyInfo?)] = [:]
+    /// The dictionaries are written from Mail's compose callbacks and read from
     /// the async recipient-annotation task and from the security handler, which
     /// are not the same thread. A Swift Dictionary read concurrently with a
     /// write is undefined behaviour, and the failure mode is a crash inside
@@ -45,11 +48,19 @@ final class ComposeStateStore: @unchecked Sendable {
         lock.unlock()
     }
 
-    /// Best-effort: returns the state for the only active session, or nil if ambiguous.
-    var singleActiveState: ComposeSessionState? {
+    /// A lookup still running keeps the address's last result: Mail may ask
+    /// for the offer at that moment and not again until the message changes.
+    func recordLookups(status: [String: RecipientKeyStatus], keys: [String: KeyInfo]) {
         lock.lock()
         defer { lock.unlock() }
-        return states.count == 1 ? states.values.first : nil
+        for (email, found) in status where found != .loading { lookups[email] = (found, keys[email]) }
+    }
+
+    func lookups(for emails: [String]) -> (status: [String: RecipientKeyStatus], keys: [String: KeyInfo]) {
+        lock.lock()
+        defer { lock.unlock() }
+        let known = lookups.filter { emails.contains($0.key) }
+        return (known.mapValues(\.status), known.compactMapValues(\.key))
     }
 
     /// Whether any compose window is still open. Used to decide whether cached

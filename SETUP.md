@@ -411,6 +411,11 @@ the compose panel, signing is offered only to addresses with evidence of PGP
 use, and encryption only when they also have a usable key. The policy is off by
 default: tick the toggle to turn it on.
 
+It goes by the recipients' addresses and the last finished key lookup for each,
+not by the compose window: Mail doesn't name the window when it asks, and does
+not report every window it closes. So it applies in every window, and both are
+offered only until an address's first lookup ends.
+
 Evidence: mail they sent carrying PGP or an Autocrypt header, a key they publish
 through Web Key Directory, mail you successfully encrypted to them before, or a
 key you verified yourself in Manage Keys. A key on a keyserver is not evidence:

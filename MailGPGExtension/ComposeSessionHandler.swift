@@ -93,7 +93,7 @@ nonisolated final class ComposeSessionHandler: NSObject, MEComposeSessionHandler
             keyStatus[address.bareAddress] = .loading
             annotations[address] = .success(withLocalizedDescription: "Checking key…")
         }
-        await MainActor.run { state.recipientKeyStatus = keyStatus }
+        await publish(keyStatus, keys: state.recipientKeys, to: state)
 
         if shouldEncrypt {
             localKeysByEmail = [:]
@@ -111,10 +111,7 @@ nonisolated final class ComposeSessionHandler: NSObject, MEComposeSessionHandler
                     annotations[address] = .warning(withLocalizedDescription: "Local key lookup failed")
                 }
 
-                await MainActor.run {
-                    state.recipientKeyStatus = keyStatus
-                    state.recipientKeys = [:]
-                }
+                await publish(keyStatus, keys: [:], to: state)
                 return annotations
             }
         }
@@ -159,11 +156,18 @@ nonisolated final class ComposeSessionHandler: NSObject, MEComposeSessionHandler
             }
         }
 
-        await MainActor.run {
-            state.recipientKeyStatus = keyStatus
-            state.recipientKeys = recipientKeys
-        }
+        await publish(keyStatus, keys: recipientKeys, to: state)
         return annotations
+    }
+
+    /// Hand a lookup's result to its window and to the offer policy.
+    private func publish(_ status: [String: RecipientKeyStatus], keys: [String: KeyInfo],
+                         to state: ComposeSessionState) async {
+        ComposeStateStore.shared.recordLookups(status: status, keys: keys)
+        await MainActor.run {
+            state.recipientKeyStatus = status
+            state.recipientKeys = keys
+        }
     }
 
     // MARK: - View controller

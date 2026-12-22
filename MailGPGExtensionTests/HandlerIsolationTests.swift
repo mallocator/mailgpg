@@ -48,6 +48,12 @@ private final class PrivateSession: MEComposeSession {
     override var mailMessage: MEMessage { makeFake(PrivateMessage.self) }
 }
 
+private final class OtherSession: MEComposeSession {
+    private static let id = UUID()
+
+    override var sessionID: UUID { Self.id }
+}
+
 /// `shouldEncrypt` keeps the annotations from listing the local keys, which
 /// would call the installed helper.
 private final class FakeContext: MEComposeContext {
@@ -172,6 +178,26 @@ final class HandlerIsolationTests: XCTestCase {
             XCTAssertNil(handler.decodedMessage(forMessageData: Data("Subject: plain\r\n\r\nHello".utf8)))
         }
         wait(for: [statusGiven, encoded], timeout: 10)
+    }
+
+    /// Mail doesn't report every closed window, and its status request names no
+    /// window: the policy goes by the recipients, however many sessions are
+    /// registered (MGP-105).
+    func testOfferPolicyWithSeveralSessions() {
+        let sessions = [makeFake(FakeSession.self), makeFake(OtherSession.self)]
+        sessions.forEach { ComposeStateStore.shared.register($0) }
+        defer { sessions.forEach { ComposeStateStore.shared.remove($0.sessionID) } }
+        ComposeStateStore.shared.recordLookups(status: ["first@mgp105.invalid": .notFound], keys: [:])
+        ComposeStateStore.shared.recordLookups(status: ["second@mgp105.invalid": .notFound], keys: [:])
+
+        let nothing = OutgoingMessage.Offer(canSign: false, canEncrypt: false)
+        XCTAssertEqual(MessageSecurityHandler.offer(to: ["first@mgp105.invalid"]), nothing)
+        XCTAssertEqual(MessageSecurityHandler.offer(to: ["second@mgp105.invalid"]), nothing)
+        XCTAssertEqual(MessageSecurityHandler.offer(to: ["first@mgp105.invalid", "unseen@mgp105.invalid"]), .both)
+
+        ComposeStateStore.shared.recordLookups(status: ["first@mgp105.invalid": .loading], keys: [:])
+        XCTAssertEqual(MessageSecurityHandler.offer(to: ["first@mgp105.invalid"]), nothing,
+                       "looking up an address again must not offer PGP meanwhile")
     }
 
     /// Mail gets the reason as text and as the message's error, not the

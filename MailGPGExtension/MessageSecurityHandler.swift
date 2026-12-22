@@ -126,8 +126,10 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
     ///
     /// MailKit lets an extension say what it *can* do, never what Mail *will*
     /// do — `composeContext.shouldSign` and `shouldEncrypt` are read-only. Mail
-    /// does however derive the compose window's initial state from this answer,
-    /// so withholding an option is the only lever over "don't PGP this".
+    /// starts both buttons as the user last left them, whatever this answers;
+    /// withholding an option greys its button out, which is the only lever over
+    /// "don't PGP this". Mail asks again only after a change to the message, so
+    /// a button greys out some time after the key lookup ends.
     ///
     /// The rule throughout: withhold on knowledge, never on ignorance. An
     /// earlier version returned "not offered" whenever it lacked information —
@@ -151,17 +153,19 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
             return offerBoth
         }
 
-        guard let state = sessionState(for: message) else {
-            log.info("offer: no compose state for this message — offering both")
-            return offerBoth
-        }
-
-        // Recipient key lookup is asynchronous; `offer` offers both until it ends.
-        let offer = OutgoingMessage.offer(to: recipients, status: state.recipientKeyStatus,
-                                          keys: state.recipientKeys,
-                                          hasEvidence: GPGService.shared.hasPGPEvidence(for:))
+        let offer = Self.offer(to: recipients)
         log.info("offer: recipients=\(recipients.count) canSign=\(offer.canSign) canEncrypt=\(offer.canEncrypt)")
         return offer
+    }
+
+    /// The policy for these addresses. It goes by what the last lookup of each
+    /// address found, in whichever window: this request names no window, and
+    /// Mail doesn't report every closed one (MGP-105). Key lookup is
+    /// asynchronous; both are offered until an address's first one ends.
+    static func offer(to recipients: [String]) -> OutgoingMessage.Offer {
+        let found = ComposeStateStore.shared.lookups(for: recipients)
+        return OutgoingMessage.offer(to: recipients, status: found.status, keys: found.keys,
+                                     hasEvidence: GPGService.shared.hasPGPEvidence(for:))
     }
 
     private static func encodingStatus(hostAvailable: Bool, policy: OutgoingMessage.Offer) -> MEOutgoingMessageEncodingStatus {
@@ -240,7 +244,7 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
         if shouldEncrypt {
             // Only this window's own state: another window's keys are another
             // message's recipients.
-            let state = sessionState(for: message, fallBackToSingleWindow: false)
+            let state = sessionState(for: message)
             switch OutgoingMessage.recipients(
                 visible: visibleAddresses, blind: blindAddresses,
                 status: state?.recipientKeyStatus,
@@ -394,15 +398,12 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
 
     /// Finds the ComposeSessionState for an outgoing message by reading the
     /// X-MailGPG-SessionID header that ComposeSessionHandler injects.
-    /// Without the header it can fall back to singleActiveState, which is good
-    /// enough for deciding what to offer and never for choosing keys.
+    /// Nil without the header: another window's keys are never a substitute.
     /// Uses case-insensitive lookup because Mail normalises header capitalisation.
-    private func sessionState(for message: MEMessage, fallBackToSingleWindow: Bool = true) -> ComposeSessionState? {
-        if let idString = header("x-mailgpg-sessionid", in: message),
-           let uuid = UUID(uuidString: idString) {
-            return ComposeStateStore.shared.state(for: uuid)
-        }
-        return fallBackToSingleWindow ? ComposeStateStore.shared.singleActiveState : nil
+    private func sessionState(for message: MEMessage) -> ComposeSessionState? {
+        guard let idString = header("x-mailgpg-sessionid", in: message),
+              let uuid = UUID(uuidString: idString) else { return nil }
+        return ComposeStateStore.shared.state(for: uuid)
     }
 
     private static func encodeError(code: Int, _ description: String) -> NSError {
