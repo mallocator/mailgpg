@@ -418,12 +418,36 @@ live one.
 To start with someone who has never written to you, verify their key in Manage
 Keys.
 
-Worth an experiment once this is running: address a message to someone with
-evidence and a key, and see whether Mail enables the sign and encrypt buttons on
-its own. It does exactly that for S/MIME when a certificate is available. If it
-behaves the same way for MailKit extensions, this policy delivers automatic
-encryption for the people it should apply to, without the extension ever
-choosing it.
+Mail never switches encryption on because a recipient has a key. Both buttons
+start as you last left them, whoever the message is for: signing on and
+encryption off until you change them. Mail saves a change at once, even when
+the message is then discarded, and keeps it across a restart. So encryption
+comes on by itself for people whose key you have once you turn it on in any
+message and leave it on. The policy above then decides who it applies to:
+
+| Recipients | Policy off: sign | Policy off: encrypt | Policy on: sign | Policy on: encrypt |
+| --- | --- | --- | --- | --- |
+| Evidence and a key | as last left | as last left | as last left | as last left |
+| Key, no evidence | as last left | as last left | off, greyed out | off, greyed out |
+| No key, no evidence | as last left | as last left | off, greyed out | off, greyed out |
+| One with evidence and a key, one without either | as last left | as last left | off, greyed out | off, greyed out |
+
+A greyed-out button keeps its saved position: the next message to someone with
+evidence and a key starts with encryption on again. With the policy off,
+encryption also stays on for people without a key, and the send is refused.
+
+Two limits of the policy:
+
+- The buttons grey out late. While the key lookup runs, both are offered, and
+  Mail asks again only after a later change to the message. That took about
+  10 seconds with encryption off, and 30 to 60 seconds and a second edit with it
+  on, because the lookup then also goes online.
+- It works only for the first compose window after Mail starts (MGP-105). Mail
+  did not report closed windows as closed, so from the second one on the
+  extension cannot tell which window a message belongs to and offers both.
+
+Measured on macOS 27.2.1 in a VM, with test keys, a local mail server and the
+buttons read through accessibility.
 
 ## Testing signers, BCC and protected subjects
 

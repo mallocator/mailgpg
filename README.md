@@ -92,11 +92,11 @@ echo test | gpg --clearsign --local-user "$FPR" | head -3
 
 ## When PGP is offered
 
-Mail decides whether the sign and encrypt buttons start switched on from what
-the extension reports it *can* do. MailKit gives an extension no way to set
-those toggles directly, so what it can do is decline to offer them — and that
-is how this fork keeps signed mail away from people whose client would show it
-as a cryptic attachment.
+Mail starts the sign and encrypt buttons as you last left them, whoever the
+message is for: turn encryption on once and it stays on. MailKit gives an
+extension no way to set those toggles directly, so what it can do is decline to
+offer them — and that is how this fork keeps signed mail away from people whose
+client would show it as a cryptic attachment.
 
 With **Only offer PGP to known correspondents** ticked in the compose panel,
 signing and encryption are offered only to addresses with **evidence of PGP
