@@ -51,10 +51,23 @@ struct GPGLocator {
         let stdoutData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
 
-        let stdout = String(data: stdoutData, encoding: .utf8) ?? ""
+        let stdout = String(gpgOutput: stdoutData)
         guard let firstLine = stdout.components(separatedBy: "\n").first(where: { !$0.isEmpty }) else {
             throw GPGLocatorError.notFound
         }
         return firstLine
+    }
+}
+
+extension String {
+    /// Text gpg wrote: a listing, its status file, stderr or its version.
+    ///
+    /// gpg passes user IDs on as the bytes in the key, and old keys hold
+    /// Latin-1 names. A byte that is not UTF-8 becomes U+FFFD; a strict decode
+    /// would lose the whole output, every other key and the signature's result
+    /// with it. Different bytes become the same U+FFFD, so never match on a
+    /// value that holds one (`parseColonOutput` drops such addresses).
+    init(gpgOutput data: Data) {
+        self.init(decoding: data, as: UTF8.self)
     }
 }

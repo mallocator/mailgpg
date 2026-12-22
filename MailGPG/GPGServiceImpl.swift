@@ -153,7 +153,7 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
         }
         group.wait()
         process.waitUntilExit()
-        return (stdout, String(data: errData, encoding: .utf8) ?? "", process.terminationStatus)
+        return (stdout, String(gpgOutput: errData), process.terminationStatus)
     }
 
     /// Runs GPG with `[GNUPG:]` status lines written to a private file rather
@@ -180,7 +180,7 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
         defer { try? FileManager.default.removeItem(at: statusURL) }
 
         let result = try gpg(["--status-file", statusURL.path] + args, input: input)
-        let status = (try? String(contentsOf: statusURL, encoding: .utf8)) ?? ""
+        let status = String(gpgOutput: (try? Data(contentsOf: statusURL)) ?? Data())
         return (result.stdout, result.stderr, status, result.exitCode)
     }
 

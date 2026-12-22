@@ -46,6 +46,13 @@ extension GPGServiceImpl {
             raw == "n" ? .none : TrustLevel(rawValue: raw) ?? .unknown
         }
 
+        /// The address a user ID can be matched by. None when gpg wrote bytes
+        /// that are not UTF-8: each reads as U+FFFD, so two different
+        /// addresses would look the same.
+        func matchable(_ email: String) -> String? {
+            email.isEmpty || email.contains("\u{FFFD}") ? nil : email.lowercased()
+        }
+
         func flush() {
             guard inKey, !fingerprint.isEmpty, !uids.isEmpty else { return }
             let live = uids.filter { !$0.revoked }
@@ -56,7 +63,7 @@ extension GPGServiceImpl {
             let createdDate: Date? = Double(created).map { Date(timeIntervalSince1970: $0) }
             // Two user IDs can carry one address; the better verified one counts.
             let addressValidity = Dictionary(
-                live.filter { !$0.email.isEmpty }.map { ($0.email.lowercased(), $0.validity) },
+                live.compactMap { uid in matchable(uid.email).map { ($0, uid.validity) } },
                 uniquingKeysWith: max)
             results.append(KeyInfo(
                 fingerprint: fingerprint,
@@ -72,12 +79,12 @@ extension GPGServiceImpl {
                 // Revoked user IDs are excluded: the owner retired that address,
                 // and encrypting to it or accepting a signature from it should
                 // not keep working because the key as a whole is still valid.
-                emails:      live.map { $0.email.lowercased() }.filter { !$0.isEmpty },
+                emails:      live.compactMap { matchable($0.email) },
                 addressValidity: addressValidity,
                 canEncrypt:  capabilities.contains("E") && !capabilities.contains("D"),
                 locallyVerified: Set(uids.indices
-                    .filter { !uids[$0].revoked && !uids[$0].email.isEmpty && localSigners[$0]?.isEmpty == false }
-                    .map { uids[$0].email.lowercased() })
+                    .filter { !uids[$0].revoked && localSigners[$0]?.isEmpty == false }
+                    .compactMap { matchable(uids[$0].email) })
             ))
         }
 
@@ -308,7 +315,7 @@ extension GPGServiceImpl {
             guard let (out, _, code) = try? gpg(["--list-keys", "--with-colons",
                                                   "--fixed-list-mode", fp]),
                   code == 0 else { return nil }
-            return parseColonOutput(String(data: out, encoding: .utf8) ?? "",
+            return parseColonOutput(String(gpgOutput: out),
                                     wantSecretKeys: false).first
         }
         func enrich(_ signers: [Signer]) -> [Signer] {

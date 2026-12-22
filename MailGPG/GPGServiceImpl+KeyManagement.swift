@@ -61,7 +61,7 @@ extension GPGServiceImpl {
             let (localOut, _, localCode) = try gpg(
                 ["--list-keys", "--with-colons", "--fixed-list-mode", "--with-sig-check", "--", email])
             if localCode == 0, let key = usableKey(for: email, in:
-                parseColonOutput(String(data: localOut, encoding: .utf8) ?? "", wantSecretKeys: false,
+                parseColonOutput(String(gpgOutput: localOut), wantSecretKeys: false,
                                  ownKeyIDs: ownKeyIDs()),
                 forEncryption: forEncryption, pinned: pinned) {
                 return key
@@ -82,7 +82,7 @@ extension GPGServiceImpl {
                 "--", email
             ])
             if wkdCode == 0, var key = usableKey(for: email, in:
-                parseColonOutput(String(data: wkdOut, encoding: .utf8) ?? "", wantSecretKeys: false),
+                parseColonOutput(String(gpgOutput: wkdOut), wantSecretKeys: false),
                 forEncryption: forEncryption, pinned: pinned) {
                 key.viaWKD = true
                 log.info("resolveKey: found via WKD")
@@ -103,7 +103,7 @@ extension GPGServiceImpl {
                     "--", email
                 ])
                 guard code == 0, let key = usableKey(for: email, in:
-                    parseColonOutput(String(data: out, encoding: .utf8) ?? "", wantSecretKeys: false),
+                    parseColonOutput(String(gpgOutput: out), wantSecretKeys: false),
                     forEncryption: forEncryption, pinned: pinned)
                 else { continue }
                 return key
@@ -122,7 +122,7 @@ extension GPGServiceImpl {
                 log.info("resolveKey: recv-keys succeeded on configured keyserver")
                 let (listOut, _, _) = try gpg(
                     ["--list-keys", "--with-colons", "--fixed-list-mode", keyID])
-                return parseColonOutput(String(data: listOut, encoding: .utf8) ?? "",
+                return parseColonOutput(String(gpgOutput: listOut),
                                         wantSecretKeys: false).first
             }
         }
@@ -153,7 +153,7 @@ extension GPGServiceImpl {
         do {
             let (out, _, _) = try gpg(
                 ["--list-secret-keys", "--with-colons", "--fixed-list-mode"])
-            let keys = parseColonOutput(String(data: out, encoding: .utf8) ?? "",
+            let keys = parseColonOutput(String(gpgOutput: out),
                                         wantSecretKeys: true)
             log.info("listSecretKeys: found \(keys.count) key(s)")
             reply(try xpcEncode(keys), nil)
@@ -167,7 +167,7 @@ extension GPGServiceImpl {
         do {
             let (out, _, _) = try gpg(
                 ["--list-keys", "--with-colons", "--fixed-list-mode", "--with-sig-check"])
-            let keys = parseColonOutput(String(data: out, encoding: .utf8) ?? "",
+            let keys = parseColonOutput(String(gpgOutput: out),
                                         wantSecretKeys: false, ownKeyIDs: ownKeyIDs())
             log.info("listPublicKeys: found \(keys.count) key(s)")
             reply(try xpcEncode(keys), nil)
@@ -244,7 +244,7 @@ extension GPGServiceImpl {
     func ownKeyIDs() -> Set<String> {
         guard let (out, _, code) = try? gpg(["--list-secret-keys", "--with-colons", "--fixed-list-mode"]),
               code == 0 else { return [] }
-        return Set((String(data: out, encoding: .utf8) ?? "").components(separatedBy: "\n").compactMap { line in
+        return Set(String(gpgOutput: out).components(separatedBy: "\n").compactMap { line in
             let f = line.components(separatedBy: ":")
             return f.first == "sec" && f.count > 4 ? f[4] : nil
         })
@@ -312,7 +312,7 @@ extension GPGServiceImpl {
             guard showCode == 0 else {
                 throw GPGXPCError.make(.gpgFailed, message: "gpg show-keys failed: \(showErr)")
             }
-            try checkAutocryptKeyListing(String(data: shown, encoding: .utf8) ?? "")
+            try checkAutocryptKeyListing(String(gpgOutput: shown))
             importKeys(keyData: keyData,
                        extraArgs: ["--import-filter", "keep-uid=mbox = \(addr)"],
                        reply: reply)
@@ -366,7 +366,7 @@ extension GPGServiceImpl {
             // Fetch full KeyInfo for the freshly-imported key.
             let (listOut, _, _) = try gpg(
                 ["--list-keys", "--with-colons", "--fixed-list-mode", validatedFingerprint])
-            let keys = parseColonOutput(String(data: listOut, encoding: .utf8) ?? "",
+            let keys = parseColonOutput(String(gpgOutput: listOut),
                                         wantSecretKeys: false)
             guard let key = keys.first else {
                 throw GPGXPCError.make(.keyNotFound, message: "Imported key not found in keyring")

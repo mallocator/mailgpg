@@ -31,5 +31,7 @@ GnuPG over XPC. README.md lists what the fork changes; SETUP.md the remaining fi
   handlers on a background queue.
 - `MailGPGTests` runs inside the app; `MailGPGExtensionTests` compiles the extension's and Shared's sources itself, so
   a new Shared file goes into all three targets (app, extension, `MailGPGExtensionTests`).
-- Lenient UTF-8 decodes of headers and armour are deliberate; each `swiftlint:disable:next
+- Lenient UTF-8 decodes of headers, armour and gpg's output are deliberate; each `swiftlint:disable:next
   optional_data_string_conversion` says why. Strict decodes everywhere else.
+- Decode what gpg writes with `String(gpgOutput:)`: user IDs can hold Latin-1 bytes, which read as U+FFFD. Never
+  match an address that holds one.
