@@ -13,7 +13,7 @@ import Foundation
 /// that address pass as first contact. Use one instance per process.
 ///
 /// Lives in `Shared` so it can be tested; the extension's own sources are not
-/// compiled into the test target.
+/// compiled into `MailGPGTests`.
 nonisolated final class CorrespondentStore: @unchecked Sendable {
 
     /// The names under which existing installs hold their records. The host app

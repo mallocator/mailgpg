@@ -15,7 +15,7 @@ import Foundation
 /// another passphrase prompt.
 ///
 /// Lives in `Shared` so it can be tested; the extension's own sources are not
-/// compiled into the test target.
+/// compiled into `MailGPGTests`.
 nonisolated final class DecodeCache<Value>: @unchecked Sendable {
 
     struct TimedOut: Error {}

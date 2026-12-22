@@ -91,4 +91,57 @@ final class AutocryptHeaderTests: XCTestCase {
         }
         XCTAssertEqual(AutocryptHeader.key(for: "me@example.com", in: keys, preferred: nil)?.fingerprint, "NEW")
     }
+
+    // MARK: - Outgoing header (MGP-91)
+
+    func testFoldFollowedByWhitespaceIsSafe() {
+        XCTAssertTrue(AutocryptHeader.foldsSafely("one line"))
+        XCTAssertTrue(AutocryptHeader.foldsSafely("a\r\n b"))
+        XCTAssertTrue(AutocryptHeader.foldsSafely("a\r\n\tb"))
+        XCTAssertTrue(AutocryptHeader.foldsSafely("a\r\n b\r\n\tc"))
+    }
+
+    func testLoneLFFollowedByWhitespaceIsTolerated() {
+        XCTAssertTrue(AutocryptHeader.foldsSafely("a\n b"))
+    }
+
+    func testLineBreakThatEndsTheFieldIsRefused() {
+        XCTAssertFalse(AutocryptHeader.foldsSafely("a\r\nBcc: eve@example.com"))
+        XCTAssertFalse(AutocryptHeader.foldsSafely("a\nBcc: eve@example.com"))
+        XCTAssertFalse(AutocryptHeader.foldsSafely("a\r\n b\r\nBcc: eve@example.com"),
+                       "a safe fold must not hide a later break")
+        XCTAssertFalse(AutocryptHeader.foldsSafely("a\r\n\r\n body"))
+    }
+
+    func testBareCRIsRefused() {
+        XCTAssertFalse(AutocryptHeader.foldsSafely("a\rb"))
+        XCTAssertFalse(AutocryptHeader.foldsSafely("a\r b"), "whitespace does not make a bare CR a fold")
+    }
+
+    func testLineBreakAtTheEndIsRefused() {
+        for ending in ["\r\n", "\n", "\r"] {
+            XCTAssertFalse(AutocryptHeader.foldsSafely("a" + ending), ending.debugDescription)
+        }
+    }
+
+    func testBuiltHeaderFoldsALongKeyAndReadsBack() throws {
+        // Larger than an RSA-3072 key: unfolded, its base64 passes 998 octets.
+        let key = Data((0..<2_000).map { UInt8($0 % 251) })
+        XCTAssertGreaterThan(key.base64EncodedString().utf8.count, 998)
+
+        let value = try XCTUnwrap(AutocryptHeader.value(for: "alice@example.com", keyData: key))
+        XCTAssertTrue(value.hasPrefix("addr=alice@example.com; prefer-encrypt=nopreference;\r\n keydata="))
+
+        let lines = "Autocrypt: \(value)".components(separatedBy: "\r\n")
+        XCTAssertGreaterThan(lines.count, 2)
+        for line in lines {
+            XCTAssertLessThanOrEqual(line.utf8.count, 998)
+        }
+
+        XCTAssertEqual(AutocryptHeader.parse(value), .init(addr: "alice@example.com", keyData: key))
+    }
+
+    func testSenderCannotInjectAHeader() {
+        XCTAssertNil(AutocryptHeader.value(for: "alice@example.com\r\nBcc: eve@example.com", keyData: keyBytes))
+    }
 }

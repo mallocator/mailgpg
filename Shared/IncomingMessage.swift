@@ -10,7 +10,7 @@ private let incomingLog = Logger(subsystem: "net.pyxzl.mailgpg", category: "enco
 /// message.
 ///
 /// Lives in `Shared` so it can be tested; the extension's own sources are not
-/// compiled into the test target.
+/// compiled into `MailGPGTests`.
 nonisolated enum IncomingMessage {
 
     /// Bare email address, stripped of any RFC 2822 display name and angle

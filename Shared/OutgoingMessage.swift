@@ -16,7 +16,7 @@ nonisolated enum RecipientKeyStatus: Equatable {
 /// whether an earlier result still fits the message.
 ///
 /// Lives in `Shared` so it can be tested; the extension's own sources are not
-/// compiled into the test target.
+/// compiled into `MailGPGTests`.
 nonisolated enum OutgoingMessage {
 
     struct Recipients: Equatable {

@@ -6,7 +6,7 @@ import Foundation
 /// Byte-level reading of a raw RFC 2822 message, before anything is decoded.
 ///
 /// Lives in `Shared` so it can be tested — the extension's own sources are not
-/// compiled into the test target — and so the host app and the extension find
+/// compiled into `MailGPGTests` — and so the host app and the extension find
 /// the end of the header block the same way.
 nonisolated enum RawMessage {
 

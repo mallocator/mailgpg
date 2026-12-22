@@ -14,7 +14,7 @@ import Foundation
 /// `onError` as part of its error handler, and both paths resume the same relay.
 ///
 /// Lives in `Shared` so it can be tested against a real XPC connection; the
-/// extension's own sources are not compiled into the test target.
+/// extension's own sources are not compiled into `MailGPGTests`.
 nonisolated func withXPCReply<Proxy, T: Sendable>(
     proxy makeProxy: (_ onError: @escaping @Sendable (Error) -> Void) throws -> Proxy,
     _ send: (Proxy, OneShotRelay<T>) -> Void
