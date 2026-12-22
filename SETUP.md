@@ -250,12 +250,14 @@ a TOFU conflict fails the encrypt without naming a recipient, and first contact
 fails too unless the default policy is loosened to the point of pointlessness.
 
 **Autocrypt** (off by default, toggle in the compose panel) — outgoing mail
-carries your public key in an `Autocrypt` header, and keys are harvested from
-incoming mail whose `addr` matches the From address. The header must carry
-exactly one public key (secret keys and extra keys are rejected), and only its
-user ID for that address is imported. Key exchange then happens
-through the correspondence rather than a keyserver you have to trust. Harvested
-keys are still subject to pinning, so a later substitution is still caught.
+carries your public key in an `Autocrypt` header, with only the user ID for the
+From address. It is built when the compose window opens and left out if you
+switch the From address after that. Keys are harvested from incoming mail whose
+`addr` matches the From address. The header must carry exactly one public key
+(secret keys and extra keys are rejected), and only its user ID for that address
+is imported. Key exchange then happens through the correspondence rather than a
+keyserver you have to trust. Harvested keys are still subject to pinning, so a
+later substitution is still caught.
 
 To exercise Autocrypt, turn it on, mail yourself from an account whose key the
 Mac does not hold, and watch:

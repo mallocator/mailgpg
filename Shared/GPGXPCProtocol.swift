@@ -146,9 +146,11 @@ import Foundation
     )
 
     /// Export a public key in binary (non-armored) form, for use as Autocrypt
-    /// `keydata`. Minimal: no local signatures or extra UIDs travel with it.
-    func exportPublicKey(
+    /// `keydata`. Minimal: only the user ID whose address is `addr`, and no
+    /// third-party signatures. Fails when no live user ID has that address.
+    func exportAutocryptKey(
         fingerprint: String,
+        addr: String,
         reply: @escaping (_ keyData: Data?, Error?) -> Void
     )
 

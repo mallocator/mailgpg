@@ -175,9 +175,10 @@ All three live in the compose panel and are off, or conservative, by default.
 **Only offer PGP to known correspondents** — the policy above. Off by default.
 
 **Attach my key (Autocrypt)** — adds your public key to outgoing mail as an
-`Autocrypt` header and harvests correspondents' keys from mail they send you,
-so key exchange happens through the correspondence rather than a keyserver you
-have to trust. Interoperates with Thunderbird, K-9 and Delta Chat.
+`Autocrypt` header, naming only the address you send from, and harvests
+correspondents' keys from mail they send you, so key exchange happens through
+the correspondence rather than a keyserver you have to trust. Interoperates with
+Thunderbird, K-9 and Delta Chat.
 
 **Hide subject line** — moves the Subject inside the encrypted part, leaving
 `...` visible. Off by default: recipients whose client doesn't implement

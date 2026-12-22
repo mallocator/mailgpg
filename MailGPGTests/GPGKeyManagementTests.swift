@@ -95,6 +95,13 @@ final class GPGKeyManagementTests: XCTestCase {
         }
     }
 
+    private func addUserID(_ userID: String) throws {
+        let (_, stderr, code) = try homedir.run(
+            ["--batch", "--pinentry-mode", "loopback", "--passphrase", "",
+             "--quick-add-uid", homedir.fingerprint, userID])
+        XCTAssertEqual(code, 0, "Adding a UID failed: \(stderr)")
+    }
+
     /// The colon-listing records of `kind` (pub, uid, fpr, …) for `keys`.
     private func records(_ kind: String, _ keys: [String] = []) throws -> [Substring] {
         let (out, _, _) = try homedir.run(["--list-keys", "--with-colons"] + keys)
@@ -141,10 +148,7 @@ final class GPGKeyManagementTests: XCTestCase {
     /// A user ID for someone else would let the sender sign mail as them.
     func testAutocryptImportKeepsOnlySenderUID() throws {
         let fp = homedir.fingerprint
-        let (_, uidErr, uidCode) = try homedir.run(
-            ["--batch", "--pinentry-mode", "loopback", "--passphrase", "",
-             "--quick-add-uid", fp, "Bank <alice@bank.example>"])
-        XCTAssertEqual(uidCode, 0, "Adding a UID failed: \(uidErr)")
+        try addUserID("Bank <alice@bank.example>")
         let (keyData, _, _) = try homedir.run(["--export", fp])
         _ = try homedir.run(["--batch", "--yes", "--delete-secret-and-public-key", fp])
 
@@ -172,6 +176,58 @@ final class GPGKeyManagementTests: XCTestCase {
         let (keyData, _, _) = try homedir.run(["--export", homedir.fingerprint])
         let (_, error) = importAutocrypt(keyData, addr: "a@x.example || mbox =~ @")
         assertEncodingFailed(error)
+    }
+
+    // MARK: - Autocrypt export (MGP-102)
+
+    private func exportAutocrypt(addr: String) -> (Data?, Error?) {
+        wait { done in
+            svc.exportAutocryptKey(fingerprint: homedir.fingerprint, addr: addr) { done(($0, $1)) }
+        }
+    }
+
+    /// The user's other addresses on the key are nobody's business.
+    func testAutocryptExportHoldsOnlySenderUID() throws {
+        try addUserID("Private <private@example.net>")
+        try addUserID("Lookalike <not\(homedir.email)>")
+
+        let (keyData, error) = exportAutocrypt(addr: homedir.email.uppercased())
+        XCTAssertNil(error, "Export error: \(String(describing: error))")
+        let (out, _, _) = try homedir.run(["--show-keys", "--with-colons"], input: XCTUnwrap(keyData))
+        let listing = try XCTUnwrap(String(data: out, encoding: .utf8)).split(separator: "\n")
+        let uids = listing.filter { $0.hasPrefix("uid:") }
+        XCTAssertEqual(uids.count, 1, "\(uids)")
+        XCTAssertTrue(uids.first?.contains("<\(homedir.email)>") ?? false, "\(uids)")
+        XCTAssertEqual(listing.filter { $0.hasPrefix("pub:") }.count, 1)
+    }
+
+    /// gpg exits 0 here and writes the key without any user ID.
+    func testAutocryptExportFailsWithoutSenderUID() {
+        let (keyData, error) = exportAutocrypt(addr: "someone@example.com")
+        XCTAssertNil(keyData)
+        XCTAssertNotNil(error)
+    }
+
+    func testAutocryptExportFailsForRevokedSenderUID() throws {
+        try addUserID("Retired <retired@example.net>")
+        let (_, stderr, code) = try homedir.run(
+            ["--batch", "--pinentry-mode", "loopback", "--passphrase", "",
+             "--quick-revoke-uid", homedir.fingerprint, "Retired <retired@example.net>"])
+        XCTAssertEqual(code, 0, "Revoking the UID failed: \(stderr)")
+
+        let (keyData, error) = exportAutocrypt(addr: "retired@example.net")
+        XCTAssertNil(keyData)
+        XCTAssertNotNil(error)
+    }
+
+    func testAutocryptExportRejectsAddressThatBreaksFilter() {
+        let email = homedir.email
+        for addr in ["", "no-at-sign", "a b@x.example", "\(email) ", "\(email)\n", "\"\(email)\"",
+                     "\(email)||mbox=~@", "\(email)&&uid=~x", "a@x.example || mbox =~ @", "a\\@x.example"] {
+            let (keyData, error) = exportAutocrypt(addr: addr)
+            XCTAssertNil(keyData, addr.debugDescription)
+            assertEncodingFailed(error)
+        }
     }
 
     // MARK: - Delete

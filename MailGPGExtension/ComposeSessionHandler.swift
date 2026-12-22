@@ -49,7 +49,8 @@ nonisolated final class ComposeSessionHandler: NSObject, MEComposeSessionHandler
                     log.info("autocrypt: no usable key for the From address — no header")
                     return
                 }
-                let keyData = try await GPGService.shared.exportPublicKey(fingerprint: key.fingerprint)
+                let keyData = try await GPGService.shared.exportAutocryptKey(
+                    fingerprint: key.fingerprint, addr: sender)
                 guard let header = AutocryptHeader.value(for: sender, keyData: keyData) else {
                     log.error("autocrypt: refusing to emit a header that is not safely folded")
                     return
@@ -182,10 +183,12 @@ nonisolated final class ComposeSessionHandler: NSObject, MEComposeSessionHandler
         // no direct reference to the originating MEComposeSession — the header is
         // the only clean bridge between the two handler types.
         var headers = ["X-MailGPG-SessionID": [session.sessionID.uuidString]]
-        // The header was prepared when the window opened; the user may have turned
-        // the setting off since.
+        // The header was prepared when the window opened, for the From address it
+        // opened with. The user may have turned the setting off since, or switched
+        // to another account, where it would name the old address and key.
         if isAutocryptEnabled(),
-           let autocrypt = ComposeStateStore.shared.state(for: session.sessionID)?.autocryptHeader {
+           let autocrypt = ComposeStateStore.shared.state(for: session.sessionID)?.autocryptHeader,
+           AutocryptHeader.parse(autocrypt)?.addr == session.mailMessage.fromAddress.bareAddress {
             headers["Autocrypt"] = [autocrypt]
         }
         return headers

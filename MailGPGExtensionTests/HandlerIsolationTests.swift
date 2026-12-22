@@ -26,6 +26,28 @@ private final class FakeMessage: MEMessage {
     override var rawData: Data? { nil }
 }
 
+/// Mail sent from work@example.com, and from private@example.net after the
+/// user picked that account in the same compose window.
+private final class WorkMessage: MEMessage {
+    override var fromAddress: MEEmailAddress { MEEmailAddress(rawString: "Me <Work@example.com>") }
+}
+
+private final class PrivateMessage: MEMessage {
+    override var fromAddress: MEEmailAddress { MEEmailAddress(rawString: "Me <private@example.net>") }
+}
+
+private let switchedSessionID = UUID()
+
+private final class WorkSession: MEComposeSession {
+    override var sessionID: UUID { switchedSessionID }
+    override var mailMessage: MEMessage { makeFake(WorkMessage.self) }
+}
+
+private final class PrivateSession: MEComposeSession {
+    override var sessionID: UUID { switchedSessionID }
+    override var mailMessage: MEMessage { makeFake(PrivateMessage.self) }
+}
+
 /// `shouldEncrypt` keeps the annotations from listing the local keys, which
 /// would call the installed helper.
 private final class FakeContext: MEComposeContext {
@@ -113,6 +135,23 @@ final class HandlerIsolationTests: XCTestCase {
             XCTAssertNil(ComposeStateStore.shared.state(for: session.sessionID))
         }
         wait(for: [annotated, sendAllowed], timeout: 10)
+    }
+
+    /// The header is built when the window opens; after a From change it would
+    /// name the old address and key (MGP-102).
+    func testAutocryptHeaderIsLeftOutAfterFromChanges() throws {
+        let work = makeFake(WorkSession.self)
+        let state = ComposeStateStore.shared.register(work)
+        defer { ComposeStateStore.shared.remove(switchedSessionID) }
+        let header = try XCTUnwrap(AutocryptHeader.value(for: "work@example.com", keyData: Data([0x99, 0x01])))
+        state.autocryptHeader = header
+
+        let handler = ComposeSessionHandler()
+        handler.isAutocryptEnabled = { true }
+        XCTAssertEqual(handler.additionalHeaders(for: work)["Autocrypt"], [header])
+        let switched = handler.additionalHeaders(for: makeFake(PrivateSession.self))
+        XCTAssertNil(switched["Autocrypt"])
+        XCTAssertEqual(switched["X-MailGPG-SessionID"], [switchedSessionID.uuidString])
     }
 
     func testMessageSecurityHandlerAnswers() {

@@ -255,9 +255,9 @@ actor GPGService {
         return try xpcDecode(KeyInfo.self, from: json)
     }
 
-    func exportPublicKey(fingerprint: String) async throws -> Data {
+    func exportAutocryptKey(fingerprint: String, addr: String) async throws -> Data {
         try await call { proxy, relay in
-            proxy.exportPublicKey(fingerprint: fingerprint) { data, error in
+            proxy.exportAutocryptKey(fingerprint: fingerprint, addr: addr) { data, error in
                 relay.resume(with: data, error: error)
             }
         }

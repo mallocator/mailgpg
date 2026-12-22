@@ -370,16 +370,26 @@ extension GPGServiceImpl {
     /// Export a public key in binary form for Autocrypt `keydata`.
     /// --export-options export-minimal strips third-party signatures, which
     /// keeps the header small and avoids republishing other people's
-    /// certifications through your mail.
-    func exportPublicKey(fingerprint: String,
-                         reply: @escaping (Data?, Error?) -> Void) {
+    /// certifications through your mail. The filter keeps the user ID for
+    /// `addr` alone, so a mail doesn't name the user's other accounts.
+    func exportAutocryptKey(fingerprint: String, addr: String,
+                            reply: @escaping (Data?, Error?) -> Void) {
         do {
             let fingerprint = try validatedKeyIdentifier(
                 fingerprint, fieldName: "fingerprint", allowShort: false)
+            let addr = try validatedAutocryptAddress(addr)
             let (out, stderr, code) = try gpg(
-                ["--export", "--export-options", "export-minimal", fingerprint])
+                ["--export", "--export-options", "export-minimal",
+                 "--export-filter", "keep-uid=mbox = \(addr)", fingerprint])
             guard code == 0, !out.isEmpty else {
                 throw GPGXPCError.make(.gpgFailed, message: "gpg export failed: \(stderr)")
+            }
+            // When no user ID matches, gpg still succeeds and writes the key
+            // without any; a revoked one matches too.
+            let (shown, _, _) = try gpg(["--batch", "--show-keys", "--with-colons"], input: out)
+            guard parseColonOutput(String(gpgOutput: shown), wantSecretKeys: false)
+                .contains(where: { $0.emails.contains(addr) }) else {
+                throw GPGXPCError.make(.keyNotFound, message: "The key has no user ID for this address")
             }
             reply(out, nil)
         } catch {
