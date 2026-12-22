@@ -22,7 +22,7 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
     /// `encodeCache` is keyed by message UUID plus everything that decides the
     /// output (`OutgoingMessage.cacheKey`), because Mail calls encode() up to
     /// three times for the same logical message, and an edited message must not
-    /// get the old ciphertext back. Auto-saves skip GPG (see `encode`). A Send
+    /// get the old ciphertext back. Drafts go to `DraftEncryption`. A Send
     /// still runs GPG twice: Mail's first call carries an empty text/plain part
     /// and its second, the one that goes out, the full text, so the two cannot
     /// share a result (MGP-26). Entries hold whole messages with attachments,
@@ -51,6 +51,13 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
 
     /// Serializes access to `encodeCache`.
     private let cacheLock = NSLock()
+
+    private let drafts: DraftEncryption
+
+    init(drafts: DraftEncryption = DraftEncryption()) {
+        self.drafts = drafts
+        super.init()
+    }
 
     /// Cache key for a message's content. SHA-256 over the raw bytes: hardware
     /// accelerated, and the only identifier of a message that another message
@@ -189,6 +196,22 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
 
         log.info("encode called — shouldSign=\(shouldSign) shouldEncrypt=\(shouldEncrypt)")
 
+        let isDraft = DraftEncryption.isDraft { header($0, in: message) }
+        let messageID = header("x-universally-unique-identifier", in: message)
+        if isDraft, drafts.applies(toDraft: messageID, shouldEncrypt: shouldEncrypt) {
+            guard let body = message.rawData else {
+                log.error("encode: message.rawData is nil — cannot encrypt the draft")
+                completionHandler(MEMessageEncodingResult(
+                    encodedMessage: nil, signingError: nil,
+                    encryptionError: OutgoingMessage.missingDataErrors(
+                        shouldSign: false, shouldEncrypt: true).encryption))
+                return
+            }
+            let sender = message.fromAddress.bareAddress
+            Task { [drafts] in completionHandler(await drafts.encode(body, id: messageID, sender: sender)) }
+            return
+        }
+
         guard shouldSign || shouldEncrypt else {
             // The session header is only for us; left in, it marks plain mail
             // as sent with MailGPG.
@@ -215,15 +238,9 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
 
         log.info("encode: rawData size=\(body.count) bytes")
 
-        // Auto-saved drafts have X-Apple-Mail-Remote-Attachments: YES — attachments
-        // are server-side references, not inlined. Encrypting this partial message
-        // wastes a large GPG call and the encrypted draft body is useless (attachment
-        // refs become encrypted gibberish). Skip encoding entirely for auto-saves so
-        // only the actual send (with all attachments inlined) goes through GPG.
-        let isAutoSave = header("x-apple-auto-saved", in: message) != nil
-                      || header("x-apple-mail-remote-attachments", in: message) != nil
-        if isAutoSave {
-            log.info("encode: auto-save draft detected — passing through unchanged")
+        // Nobody but the user reads a draft, so it is not signed.
+        if isDraft {
+            log.info("encode: draft without encryption — passing through unchanged")
             completionHandler(MEMessageEncodingResult(encodedMessage: nil, signingError: nil, encryptionError: nil))
             return
         }
@@ -265,7 +282,7 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
         // incomplete copy (MGP-26: a Send's first call has an empty text/plain
         // part) is encoded afresh rather than handed another call's ciphertext.
         let cacheKey = OutgoingMessage.cacheKey(
-            messageUUID: header("x-universally-unique-identifier", in: message),
+            messageUUID: messageID,
             shouldSign: shouldSign, shouldEncrypt: shouldEncrypt,
             addresses: visibleAddresses + blindAddresses.map { "bcc:" + $0 },
             recipients: recipients, rawData: body)
@@ -450,6 +467,12 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
 
     // MARK: - Decoding (incoming)
 
+    /// Records an encrypted draft among those to keep encrypted.
+    func noteDraft(_ data: Data) {
+        guard DraftEncryption.isDraft(header: { Self.headerValue($0, in: data) }) else { return }
+        drafts.remember(Self.headerValue("x-universally-unique-identifier", in: data))
+    }
+
     /// The first value of header `name`, unfolded.
     private nonisolated static func headerValue(_ name: String, in data: Data) -> String? {
         RawMessage.headerValues(name, in: data).first
@@ -485,6 +508,8 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
             let sender = IncomingMessage.fromAddress(inHeaderValue: from)
             if !sender.isEmpty { GPGService.shared.recordPGPReceived(from: sender) }
         }
+
+        if content.isEncrypted { noteDraft(data) }
 
         // Only PGP messages get hashed and cached. The key is the content
         // itself; header-derived keys collide — see the note on decodeCache.
@@ -591,6 +616,12 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
         let displayed = signedEntity.map {
             IncomingMessage.displayedMessage(plaintext, signedEntity: $0, status: status,
                                              wasEncrypted: decryptStatus.isDecrypted)
+        }
+        // Our own drafts are never signed. A signed message with a draft's header
+        // is somebody else's and keeps its status.
+        if case .encrypted(let signers) = status, signers.isEmpty,
+           DraftEncryption.isDraft(header: { headerValue($0, in: data) }) {
+            return DraftEncryption.decoded(plaintext)
         }
         return makeDecodedMessage(data: displayed ?? plaintext, status: status,
                                   wasEncrypted: decryptStatus.isDecrypted,

@@ -137,6 +137,30 @@ compare the fingerprint with the person, then verify the key in the list.
 A secret key is refused, and so is more than one key at a time; import your own
 key with `gpg` as in the setup above.
 
+## Drafts
+
+Mail saves a message while you write it, usually on the mail server. With
+encryption on, MailGPG encrypts that copy, attachments included, to your own key
+only; with encryption off it is saved as Mail writes it. The mail you send is
+encrypted afresh to every recipient.
+
+- **Readable in a draft:** sender, recipients and subject, also with "Hide subject
+  line" on: Mail reopens a draft with the visible subject and would lose the
+  hidden one.
+- **Turn encryption on before you write.** What Mail saved before stays readable
+  on the server until it replaces or deletes that copy.
+- **Check the lock when you reopen a draft.** Mail does not store the button with
+  the draft; it stands as you last left it. The draft itself stays encrypted
+  either way, the sent mail follows the button.
+- **Other devices** need your key to read the draft.
+- **If encryption fails**, the draft is not saved, the text stays in the window and
+  Mail shows why, at the latest when you close the window. Don't close a window
+  while gpg hangs: Mail closes it before it knows that saving failed.
+
+To keep drafts off the server altogether, choose Mail → Settings → Accounts →
+Mailbox Behaviors → Drafts Mailbox → On My Mac
+([Apple](https://support.apple.com/guide/mail/cpmlprefacctmbox/mac)).
+
 ## Revoked and replaced keys
 
 Once a week the helper checks the keys of the people you have encrypted mail
@@ -206,6 +230,11 @@ MailGPG on again.
 **Signing or decryption does nothing.** Almost always pinentry. Check
 Diagnostics in the compose panel.
 
+**A reopened draft shows `encrypted.asc` instead of its text.** Mail stops asking
+MailGPG to decrypt when the extension was restarted while Mail was running, for
+example by an update. Close the draft without editing it, then quit and reopen
+Mail.
+
 **"No secret key found for <address>."** Deliberate — the key that signs must
 carry the From address as a user ID, rather than the extension silently signing
 with whatever key came first. Add the address:
@@ -264,7 +293,7 @@ a resolved key for every To, Cc and Bcc address and fails otherwise, instead of
 going out encrypted to fewer people, as old ciphertext after an edit, or as
 plaintext.
 
-New: Autocrypt, protected subject lines, the offer policy and the weekly check for
+New: Autocrypt, protected subject lines, encrypted drafts, the offer policy and the weekly check for
 revoked and replaced keys described above.
 The app registers its own launch agent with `SMAppService` instead of the cask
 writing one, which Homebrew 7's sandboxed cask steps can no longer start.

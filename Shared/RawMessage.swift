@@ -159,7 +159,7 @@ nonisolated enum RawMessage {
 
     /// Whether the first line ends in CRLF. The first alone decides: a stray
     /// CRLF in the body says nothing about how the message is stored.
-    private static func usesCRLF(_ message: Data) -> Bool {
+    static func usesCRLF(_ message: Data) -> Bool {
         guard let newline = message.firstIndex(of: UInt8(ascii: "\n")) else { return true }
         return message[..<newline].last == UInt8(ascii: "\r")
     }
