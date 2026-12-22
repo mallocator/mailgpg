@@ -122,4 +122,20 @@ final class HandlerIsolationTests: XCTestCase {
         }
         wait(for: [statusGiven, encoded], timeout: 10)
     }
+
+    /// Mail gets the reason as text and as the message's error, not the
+    /// ciphertext; a mail with readable text around a block is left to Mail.
+    func testUndecryptedMessageGivesMailTheReason() throws {
+        let armor = "-----BEGIN PGP MESSAGE-----\r\n\r\nhQEMA1234\r\n-----END PGP MESSAGE-----\r\n"
+        let encrypted = Data("Subject: Hi\r\n\r\n\(armor)".utf8)
+        let decoded = try XCTUnwrap(MessageSecurityHandler.undecrypted(encrypted, reason: "No key."))
+        let shown = try XCTUnwrap(decoded.rawData.flatMap { String(data: $0, encoding: .utf8) })
+        XCTAssertTrue(shown.contains("No key."), shown)
+        XCTAssertFalse(shown.contains("PGP MESSAGE"), shown)
+        XCTAssertEqual(decoded.securityInformation.encryptionError?.localizedDescription, "No key.")
+        XCTAssertFalse(decoded.securityInformation.isEncrypted)
+
+        XCTAssertNil(MessageSecurityHandler.undecrypted(
+            Data("Subject: Hi\r\n\r\nLook at this:\r\n\(armor)".utf8), reason: "No key."))
+    }
 }

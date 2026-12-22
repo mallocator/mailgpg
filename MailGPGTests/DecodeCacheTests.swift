@@ -45,7 +45,10 @@ private nonisolated final class Counter: @unchecked Sendable {
 private enum Outcome: Equatable {
     case value(String?)
     case timedOut
+    case failed
 }
+
+private struct DecodeFailure: Error {}
 
 final class DecodeCacheTests: XCTestCase {
 
@@ -54,7 +57,7 @@ final class DecodeCacheTests: XCTestCase {
     /// Run a blocking `decode` off the main thread, as Mail calls it, and wait
     /// for its outcome without blocking the test forever.
     private func decodeInBackground(_ cache: DecodeCache<String>,
-                                    work: @escaping @Sendable () async -> String?) -> (XCTestExpectation, () -> Outcome?) {
+                                    work: @escaping @Sendable () async throws -> String?) -> (XCTestExpectation, () -> Outcome?) {
         let done = expectation(description: "decode returned")
         let lock = NSLock()
         nonisolated(unsafe) var outcome: Outcome?
@@ -63,8 +66,10 @@ final class DecodeCacheTests: XCTestCase {
             let result: Outcome
             do {
                 result = .value(try cache.decode(key: key, work: work))
-            } catch {
+            } catch is DecodeCache<String>.TimedOut {
                 result = .timedOut
+            } catch {
+                result = .failed
             }
             lock.withLock { outcome = result }
             done.fulfill()
@@ -143,6 +148,32 @@ final class DecodeCacheTests: XCTestCase {
         XCTAssertEqual(firstOutcome(), .value(nil))
         XCTAssertEqual(secondOutcome(), .value(nil))
         XCTAssertEqual(runs.value, 2)
+    }
+
+    /// A cancelled passphrase prompt: every caller waiting hears of it, and the
+    /// next look asks again.
+    func testThrownErrorReachesWaitingCallersAndIsNotCached() {
+        let cache = DecodeCache<String>(limit: 24, timeout: 5)
+        let gate = Gate()
+        let runs = Counter()
+        let work: @Sendable () async throws -> String? = {
+            runs.increment()
+            await gate.wait()
+            throw DecodeFailure()
+        }
+
+        let (first, firstOutcome) = decodeInBackground(cache, work: work)
+        let (second, secondOutcome) = decodeInBackground(cache, work: work)
+        Thread.sleep(forTimeInterval: 0.2)
+        gate.open()
+        wait(for: [first, second], timeout: 2)
+        XCTAssertEqual(firstOutcome(), .failed)
+        XCTAssertEqual(secondOutcome(), .failed)
+        XCTAssertEqual(runs.value, 1)
+
+        let (retry, retryOutcome) = decodeInBackground(cache) { "plaintext" }
+        wait(for: [retry], timeout: 2)
+        XCTAssertEqual(retryOutcome(), .value("plaintext"))
     }
 
     func testCacheHitSkipsWork() {

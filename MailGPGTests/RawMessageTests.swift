@@ -288,11 +288,11 @@ final class RawMessageTests: XCTestCase {
     func testReplacingBody_keepsTheEnvelopeAndTakesTheEntitysContentHeaders() {
         let message = "From: alice@example.com\nSubject: Hi\n there\nContent-Type: multipart/signed;\n boundary=s\n"
             + "Content-Transfer-Encoding: 7bit\nMIME-Version: 1.0\n\n--s\nbody"
-        let entity = "Content-Type: multipart/encrypted; boundary=e\n\n--e\ncipher\n"
+        let entity = "Content-Type: multipart/encrypted; boundary=e\r\n\r\n--e\r\ncipher\r\n"
         let result = String(data: RawMessage.replacingBody(of: Data(message.utf8), with: Data(entity.utf8)),
                             encoding: .utf8)
-        XCTAssertEqual(result, "From: alice@example.com\r\nSubject: Hi\r\n there\r\nMIME-Version: 1.0\r\n"
-                       + "Content-Type: multipart/encrypted; boundary=e\r\n\r\n--e\r\ncipher\r\n")
+        XCTAssertEqual(result, "From: alice@example.com\nSubject: Hi\n there\nMIME-Version: 1.0\n"
+                       + "Content-Type: multipart/encrypted; boundary=e\n\n--e\ncipher\n")
     }
 
     /// Thunderbird repeats From and Subject in the signed part (protected

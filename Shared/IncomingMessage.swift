@@ -149,6 +149,29 @@ nonisolated enum IncomingMessage {
                   + "The signature does not authenticate the sender.")
     }
 
+    /// Why decryption failed, for the reader. The helper words what gpg
+    /// reported (`GPGServiceImpl.decryptionFailure`); an error from XPC itself
+    /// means the helper could not be asked.
+    static func decryptionFailureReason(_ error: any Error) -> String {
+        let error = error as NSError
+        let isXPC = error.domain == NSCocoaErrorDomain
+            && (NSXPCConnectionErrorMinimum...NSXPCConnectionErrorMaximum).contains(error.code)
+        return isXPC ? GPGXPCError.hostAppNotRunningMessage : error.localizedDescription
+    }
+
+    /// The reason while gpg still runs after the wait in `DecodeCache`.
+    static let decryptionPendingReason = "GnuPG has not finished yet; it may be waiting for your passphrase. "
+        + "Open the message again afterwards."
+
+    /// What Mail is given to display for an encrypted `message` that could not
+    /// be decrypted: `reason` as plain text under the message's own headers.
+    /// Never the ciphertext: Mail's indexer looped on that and crashed.
+    static func undecryptedMessage(_ message: Data, reason: String) -> Data {
+        let text = "MailGPG could not decrypt this message.\n\n\(reason)\n"
+        return RawMessage.replacingBody(of: message, with: Data(
+            ("Content-Type: text/plain; charset=utf-8\nContent-Transfer-Encoding: 8bit\n\n" + text).utf8))
+    }
+
     /// What Mail is given to display for a multipart/signed `message` whose
     /// signature was checked: the signed entity under the message's headers
     /// when Mail is told of signers or encryption, else the message as it is.

@@ -102,7 +102,7 @@ struct SecurityDetailView: View {
         // specific reason is shown in the row below; asserting the wrong one
         // here is worse than saying less.
         case .signatureInvalid:  return "This signature cannot be trusted."
-        case .decryptionFailed:  return "You may not have the correct private key."
+        case .decryptionFailed:  return "This message could not be decrypted."
         case .keyNotFound:       return "Signature could not be verified."
         case .plain:             return "Anyone could read or modify this message in transit."
         }

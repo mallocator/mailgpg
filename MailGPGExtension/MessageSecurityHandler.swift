@@ -489,16 +489,30 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
         // the same message; once a result is cached, those return instantly.
         do {
             return try decodeCache.decode(key: cacheKey) {
-                content.isEncrypted ? await Self.decrypt(data) : await Self.verify(data)
+                content.isEncrypted ? try await Self.decrypt(data) : await Self.verify(data)
             }
-        } catch {
+        } catch is DecodeCache<MEDecodedMessage>.TimedOut {
             // Mail serializes decode requests, so a stuck operation (a wedged XPC
             // call, gpg waiting on a pinentry that cannot be shown) must not hold
-            // up every message behind it. Mail shows the raw message; the decode
-            // carries on, and its result is cached for the next look.
-            log.error("decodedMessage: timed out — returning nil, the decode continues")
-            return nil
+            // up every message behind it. The decode carries on, and its result
+            // is cached for the next look.
+            log.error("decodedMessage: timed out, the decode continues")
+            return content.isEncrypted
+                ? Self.undecrypted(data, reason: IncomingMessage.decryptionPendingReason) : nil
+        } catch {
+            Self.logNSError(error as NSError, prefix: "decodedMessage: decrypt error")
+            return Self.undecrypted(data, reason: IncomingMessage.decryptionFailureReason(error))
         }
+    }
+
+    /// An encrypted message that could not be decrypted: the reason in place
+    /// of the ciphertext. Returned but never cached, so opening the message
+    /// again tries again, e.g. after a cancelled passphrase prompt. Nil, so Mail
+    /// shows the message as it is, when it has anything readable besides.
+    nonisolated static func undecrypted(_ data: Data, reason: String) -> MEDecodedMessage? {
+        guard RawMessage.holdsOnlyCiphertext(data) else { return nil }
+        return makeDecodedMessage(data: IncomingMessage.undecryptedMessage(data, reason: reason),
+                                  status: .decryptionFailed(reason: reason))
     }
 
     /// Signed: extract the signed data and detached signature, then call
@@ -547,40 +561,32 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
     }
 
     /// Encrypted (possibly also signed): decrypt.
-    private nonisolated static func decrypt(_ data: Data) async -> MEDecodedMessage? {
-        do {
-            let (plaintext, decryptStatus) = try await GPGService.shared.decrypt(data: data)
-            log.debug("decodedMessage: decrypt succeeded")
-            var rawStatus = decryptStatus
-            var signedEntity: Data?
-            // Signed inside encrypted (mutt, KMail): the decrypted entity is
-            // multipart/signed, and its signature is not one gpg --decrypt
-            // sees. Without verifying it the message read "encrypted, no
-            // signer" with a signature.asc attachment.
-            if case .encrypted = decryptStatus,
-               let (signedData, signatureData) = RawMessage.signedParts(of: plaintext),
-               let signature = await signatureStatus(signed: signedData, signature: signatureData) {
-                log.debug("decodedMessage: verified the signed entity inside the encryption")
-                rawStatus = .nested(decryption: decryptStatus, signature: signature)
-                signedEntity = signedData
-            }
-            // Check against the envelope's From — that is the address
-            // Mail displays, and therefore the claim being made.
-            let status = IncomingMessage.checkSignerMatchesSender(rawStatus, messageData: data)
-            let displayed = signedEntity.map {
-                IncomingMessage.displayedMessage(plaintext, signedEntity: $0, status: status,
-                                                 wasEncrypted: decryptStatus.isDecrypted)
-            }
-            return makeDecodedMessage(data: displayed ?? plaintext, status: status,
-                                      wasEncrypted: decryptStatus.isDecrypted,
-                                      banner: protectedSubjectBanner(outer: data, plaintext: plaintext))
-        } catch let error as NSError {
-            logNSError(error, prefix: "decodedMessage: decrypt error")
-            // Return nil so Mail shows the raw message instead of crashing.
-            // Returning a MEDecodedMessage with the original encrypted data
-            // causes Mail's indexer to loop and trigger a KVO re-entrancy crash.
-            return nil
+    private nonisolated static func decrypt(_ data: Data) async throws -> MEDecodedMessage? {
+        let (plaintext, decryptStatus) = try await GPGService.shared.decrypt(data: data)
+        log.debug("decodedMessage: decrypt succeeded")
+        var rawStatus = decryptStatus
+        var signedEntity: Data?
+        // Signed inside encrypted (mutt, KMail): the decrypted entity is
+        // multipart/signed, and its signature is not one gpg --decrypt
+        // sees. Without verifying it the message read "encrypted, no
+        // signer" with a signature.asc attachment.
+        if case .encrypted = decryptStatus,
+           let (signedData, signatureData) = RawMessage.signedParts(of: plaintext),
+           let signature = await signatureStatus(signed: signedData, signature: signatureData) {
+            log.debug("decodedMessage: verified the signed entity inside the encryption")
+            rawStatus = .nested(decryption: decryptStatus, signature: signature)
+            signedEntity = signedData
         }
+        // Check against the envelope's From — that is the address
+        // Mail displays, and therefore the claim being made.
+        let status = IncomingMessage.checkSignerMatchesSender(rawStatus, messageData: data)
+        let displayed = signedEntity.map {
+            IncomingMessage.displayedMessage(plaintext, signedEntity: $0, status: status,
+                                             wasEncrypted: decryptStatus.isDecrypted)
+        }
+        return makeDecodedMessage(data: displayed ?? plaintext, status: status,
+                                  wasEncrypted: decryptStatus.isDecrypted,
+                                  banner: protectedSubjectBanner(outer: data, plaintext: plaintext))
     }
 
     /// Protected subject (RFC 3156 / Memory Hole): when the outer subject is

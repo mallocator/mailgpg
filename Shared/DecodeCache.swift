@@ -24,11 +24,11 @@ nonisolated final class DecodeCache<Value>: @unchecked Sendable {
     private final class Pending: @unchecked Sendable {
         private let finished = DispatchGroup()
         private let lock = NSLock()
-        private var result: Value?
+        private var result: Result<Value?, any Error> = .success(nil)
 
         init() { finished.enter() }
 
-        func finish(_ value: Value?) {
+        func finish(_ value: Result<Value?, any Error>) {
             lock.withLock { result = value }
             finished.leave()
         }
@@ -36,7 +36,7 @@ nonisolated final class DecodeCache<Value>: @unchecked Sendable {
         /// The result, or `TimedOut` if the decode is still running at the deadline.
         func wait(timeout: TimeInterval) throws -> Value? {
             guard finished.wait(timeout: .now() + timeout) == .success else { throw TimedOut() }
-            return lock.withLock { result }
+            return try lock.withLock { result }.get()
         }
     }
 
@@ -73,12 +73,12 @@ nonisolated final class DecodeCache<Value>: @unchecked Sendable {
     }
 
     /// The cached result for `key`, or the result of `work`, run at most once
-    /// at a time per key. A nil result is returned but not cached, so a failed
-    /// decode is tried again next time.
+    /// at a time per key. A nil result or an error reaches every waiting caller
+    /// but is not cached, so a failed decode is tried again next time.
     ///
-    /// Throws `TimedOut` when the decode outlasts the timeout. Nothing is cached
-    /// then; the work's eventual result is.
-    func decode(key: String, work: @escaping @Sendable () async -> Value?) throws -> Value? {
+    /// Throws what `work` throws, and `TimedOut` when the decode outlasts the
+    /// timeout. Nothing is cached then; the work's eventual result is.
+    func decode(key: String, work: @escaping @Sendable () async throws -> Value?) throws -> Value? {
         let pending: Pending
         lock.lock()
         if let hit = entries[key] {
@@ -96,14 +96,15 @@ nonisolated final class DecodeCache<Value>: @unchecked Sendable {
             // need it. At the caller's priority, so the wait is no priority
             // inversion.
             Task.detached(priority: Task.currentPriority) {
-                let value = await work()
+                let result: Result<Value?, any Error>
+                do { result = .success(try await work()) } catch { result = .failure(error) }
                 // Cache and in-flight table change together, so a new caller
                 // finds the result in one or the other.
                 self.lock.withLock {
-                    if let value { self.insert(value, for: key) }
+                    if case .success(let value?) = result { self.insert(value, for: key) }
                     self.running[key] = nil
                 }
-                pending.finish(value)
+                pending.finish(result)
             }
         }
         return try pending.wait(timeout: timeout)

@@ -273,8 +273,9 @@ that. Every call now goes through `withXPCReply`, whose error handler fails the
 call.
 
 **Bounded wait** (`Shared/DecodeCache.swift`) — `decodedMessage` gives up after
-60 s, room for a passphrase prompt, and Mail shows the raw message. The decode
-keeps running and its result is still cached; asking again while it runs waits
+60 s, room for a passphrase prompt; an encrypted message then says that GnuPG
+has not finished ("A failed decryption says why" below). The decode keeps
+running and its result is still cached; asking again while it runs waits
 for it instead of starting another gpg and another prompt.
 
 **Header-first detection** (`Shared/RawMessage.swift`) — a multipart/signed
@@ -284,10 +285,10 @@ PGP/MIME the body is no longer scanned. The header block ends at the first blank
 line, CRLF or LF, searched within 256 KB: the split the host app uses too.
 
 To see the first two, open an encrypted message not opened since Mail started
-and leave the passphrase prompt up. After 60 s the raw message appears; enter
-the passphrase, reopen the message, and it shows decrypted with no second
-prompt. Quitting the host app while the prompt is up should show the raw
-message at once.
+and leave the passphrase prompt up. After 60 s it says that GnuPG has not
+finished; enter the passphrase, reopen the message, and it shows decrypted with
+no second prompt. Stopping the helper while the prompt is up should show at once
+that it is not running.
 
 ## A verified signature is no longer an attachment
 
@@ -337,22 +338,33 @@ keys" did not appear. Send Later encodes when you press Schedule, while the
 window and its state still exist, and the queued copy is already ciphertext:
 it went out encrypted to everyone, with no second `encode` at delivery.
 
-## Known gap: a failed decryption explains nothing
+## A failed decryption says why
 
-When decryption fails — you do not hold the key, the ciphertext is damaged —
-`decodedMessage` returns nil and Mail renders the raw MIME. The user sees an
-armoured block and no explanation.
+**Reason in place of the block** (`Shared/IncomingMessage.swift`,
+`MailGPG/GPGServiceImpl+Parsing.swift`): an encrypted message that cannot be
+decrypted shows "MailGPG could not decrypt this message." and the reason: no
+secret key (with the key IDs it was encrypted for), damaged data, a cancelled
+prompt, a wrong passphrase, a key GnuPG could not use, GnuPG still running after
+60 s, GnuPG not found, or the helper not running. The stored message is unchanged. The reason is never cached, so
+opening the message again tries again. Mail asks for a message about twice per
+opening, so a prompt you cancel comes up a second time.
 
-`SecurityStatus.decryptionFailed` exists for exactly this and is never
-produced. The reason is a comment left by the original author: returning an
-`MEDecodedMessage` carrying the original encrypted data makes Mail's indexer
-loop and trip a KVO re-entrancy crash. Given that Mail has already crashed once
-during this work, that is not a claim worth testing casually.
+Mail gets the explanation, never the original ciphertext: the original author
+noted that returning that made Mail's indexer loop and crash. A message with
+readable text or attachments beside the block is left as it is, so the reason
+hides nothing.
 
-A safer route probably exists — returning decoded data that is a short
-explanation rather than the original ciphertext, so the indexer sees something
-new — but it needs deliberate testing against a mailbox you do not mind
-breaking, not a live one.
+**Mail's line endings** (`RawMessage.replacingBody`): Mail passes a message as
+it stores it, with LF, and shows a decoded one with CRLF as empty. A message
+built for Mail keeps the line endings it came with; before, a message with a
+verified signature showed no text.
+
+Checked in Mail on macOS 27.2.1 in a VM on 2026-12-21: no key, damaged and cut
+off data, a cancelled and a slow prompt with the retry after each, the helper
+stopped, signed mail alone and inside encryption, restarts, Mailbox → Rebuild,
+and a new index (`Envelope Index` moved away). No loop, no crash, the stored
+messages byte for byte the same. A wrong passphrase, an unusable key and GnuPG
+not found were not tried in Mail.
 
 ## A MailKit limit worth knowing
 

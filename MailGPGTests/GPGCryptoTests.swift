@@ -817,4 +817,88 @@ final class GPGCryptoTests: XCTestCase {
         XCTAssertNil(result.0)
         XCTAssertEqual((result.1 as NSError?)?.code, GPGXPCError.gpgFailed.rawValue)
     }
+
+    // MARK: - Why a message could not be decrypted
+
+    private func encryptedTestMessage() throws -> Data {
+        var encrypted: Data?
+        let sem = DispatchSemaphore(value: 0)
+        svc.encrypt(data: Self.testMessage, recipientFingerprints: [homedir.fingerprint],
+                    hiddenRecipientFingerprints: []) { data, _ in
+            encrypted = data
+            sem.signal()
+        }
+        sem.wait()
+        return try XCTUnwrap(encrypted)
+    }
+
+    private func decryptionFailure(of message: Data,
+                                   with service: GPGServiceImpl? = nil) throws -> String {
+        var failure: Error?
+        let sem = DispatchSemaphore(value: 0)
+        (service ?? svc).decrypt(data: message) { data, _, error in
+            XCTAssertNil(data)
+            failure = error
+            sem.signal()
+        }
+        sem.wait()
+        return try XCTUnwrap(failure).localizedDescription
+    }
+
+    func testDecryptWithoutTheSecretKey_saysSo() throws {
+        let message = try encryptedTestMessage()
+        let stranger = try TempGPGHomedir()
+        let reason = try decryptionFailure(of: message, with: GPGServiceImpl(gnupgHome: stranger.path))
+        XCTAssertTrue(reason.hasPrefix("None of your secret keys can decrypt it. It was encrypted for: "), reason)
+    }
+
+    func testDecryptDamagedMessage_saysSo() throws {
+        var text = try XCTUnwrap(String(data: try encryptedTestMessage(), encoding: .utf8))
+        let armor = try XCTUnwrap(text.range(of: "-----BEGIN PGP MESSAGE-----"))
+        let middle = text.index(armor.upperBound, offsetBy: 400)
+        let line = text.index(middle, offsetBy: 40)
+        text.replaceSubrange(middle..<line, with: String(repeating: "A", count: 40))
+        XCTAssertTrue(try decryptionFailure(of: Data(text.utf8)).contains("damaged or incomplete"))
+    }
+
+    /// gpg exits 0 with no text here, which showed as an empty message.
+    func testDecryptTruncatedMessage_isAFailure() throws {
+        let stored = try GPGCryptoTests.truncated(try encryptedTestMessage())
+        XCTAssertTrue(try decryptionFailure(of: stored).contains("damaged or incomplete"))
+    }
+
+    /// The first 60% of the armour's lines, under intact MIME boundaries.
+    private static func truncated(_ message: Data) throws -> Data {
+        var lines = try XCTUnwrap(String(data: message, encoding: .utf8)).components(separatedBy: "\n")
+        guard let begin = lines.firstIndex(where: { $0.hasPrefix("-----BEGIN PGP MESSAGE") }),
+              let end = lines.firstIndex(where: { $0.hasPrefix("-----END PGP MESSAGE") }) else { return message }
+        lines.removeSubrange((begin + 2 + (end - begin) * 6 / 10)..<end)
+        return Data(lines.joined(separator: "\n").utf8)
+    }
+
+    /// The status lines gpg 2.5 wrote for a cancelled prompt, a wrong
+    /// passphrase and a missing pinentry. It adds NO_SECKEY to each, though the
+    /// key is there.
+    func testDecryptionFailure_readsTheReasonFromTheErrorCode() {
+        func reason(_ code: Int) -> String {
+            svc.decryptionFailure(status: """
+                [GNUPG:] ENC_TO 1111222233334444 18 0
+                [GNUPG:] ERROR pkdecrypt_failed \(code)
+                [GNUPG:] NO_SECKEY 1111222233334444
+                [GNUPG:] BEGIN_DECRYPTION
+                [GNUPG:] DECRYPTION_FAILED
+                [GNUPG:] END_DECRYPTION
+                """)
+        }
+        XCTAssertTrue(reason(83_886_179).contains("prompt was cancelled"))
+        XCTAssertTrue(reason(67_108_875).contains("passphrase was wrong"))
+        XCTAssertTrue(reason(67_108_949).contains("GnuPG error 85"))
+        XCTAssertEqual(reason(33_554_449),
+                       "None of your secret keys can decrypt it. It was encrypted for: 1111222233334444.")
+    }
+
+    func testDecryptionFailure_hiddenRecipientHasNoKeyIDToName() {
+        XCTAssertEqual(svc.decryptionFailure(status: "[GNUPG:] NO_SECKEY 0000000000000000\n"),
+                       "None of your secret keys can decrypt it.")
+    }
 }

@@ -393,7 +393,7 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
             let payload = extractPGPPayload(from: data)
             // --no-auto-key-retrieve here and in verify: a gpg.conf with
             // auto-key-retrieve would look up an unknown signer key on its own.
-            let (plaintext, stderr, statusText, code) = try gpgWithStatus(
+            let (plaintext, _, statusText, code) = try gpgWithStatus(
                 ["--decrypt", "--batch", "--yes", "--no-auto-key-retrieve"],
                 input: payload)
             // GPG exits non-zero (2) when the embedded signature can't be
@@ -402,9 +402,11 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
             // authoritative success indicator and only hard-fail if we got
             // neither that status nor a zero exit.
             let decryptionOkay = hasStatus("DECRYPTION_OKAY", in: statusText)
-            guard code == 0 || decryptionOkay else {
-                throw GPGXPCError.make(.gpgFailed,
-                    message: "gpg decrypt failed (exit \(code)): \(stderr)")
+            // gpg exits 0 on ciphertext cut off in transit, with whatever it
+            // got out of it; ENC_TO says there was something to decrypt.
+            guard decryptionOkay || (code == 0 && !hasStatus("ENC_TO", in: statusText)) else {
+                log.error("decrypt: gpg failed with exit=\(code)")
+                throw GPGXPCError.make(.gpgFailed, message: decryptionFailure(status: statusText))
             }
             // A signer key missing locally stays missing: looking it up would
             // tell the sender's domain (WKD) or a keyserver when and from where
@@ -418,6 +420,9 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
                 original: data, plaintext: plaintext,
                 attachments: try decryptedAttachments(of: data, body: payload, bodyStatus: status))
             reply(reconstructed, try xpcEncode(enrichFromKeyring(status)), nil)
+        } catch is GPGLocatorError {
+            reply(nil, nil, GPGXPCError.make(.gpgNotFound,
+                message: "GnuPG was not found. Install it with \"brew install gnupg\"."))
         } catch {
             reply(nil, nil, error as NSError)
         }

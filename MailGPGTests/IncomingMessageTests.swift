@@ -183,8 +183,65 @@ final class IncomingMessageTests: XCTestCase {
         XCTAssertEqual(try displayed(.signatureInvalid(reason: "bad"), wasEncrypted: true), expected)
     }
 
+    /// Mail hands over its stored form, with LF, and shows a decoded message
+    /// with CRLF as one without content (MGP-81, seen in macOS 27).
+    func testMessagesMadeForMail_keepItsLineEndings() throws {
+        let stored = Data(Self.signedMail.replacingOccurrences(of: "\r\n", with: "\n").utf8)
+        let signed = try XCTUnwrap(RawMessage.signedParts(of: stored)).signed
+        let shown = IncomingMessage.displayedMessage(stored, signedEntity: signed, status: .signed(signers: [alice]),
+                                                     wasEncrypted: false)
+        XCTAssertFalse(shown.contains(0x0D), "the text of a verified signed mail")
+        XCTAssertTrue(shown.suffix(7) == Data("\n\nHello".utf8))
+        XCTAssertFalse(IncomingMessage.undecryptedMessage(stored, reason: "No key.").contains(0x0D))
+    }
+
     func testDisplayedMessage_withoutAVerdictMailActsOnStaysWhole() throws {
         XCTAssertEqual(try displayed(.signatureInvalid(reason: "bad")), Self.signedMail)
         XCTAssertEqual(try displayed(.keyNotFound(keyID: "AAAAAAAA")), Self.signedMail)
+    }
+
+    // MARK: - Mail that could not be decrypted
+
+    private static let armor = "-----BEGIN PGP MESSAGE-----\r\n\r\nhQEMA1234\r\n=abcd\r\n-----END PGP MESSAGE-----"
+
+    func testUndecryptedMessage_keepsTheHeadersAndDropsTheCiphertext() throws {
+        let mail = "From: alice@example.com\r\nSubject: Hi\r\nMIME-Version: 1.0\r\n"
+            + "Content-Type: multipart/encrypted; protocol=\"application/pgp-encrypted\"; boundary=\"b1\"\r\n\r\n"
+            + "--b1\r\nContent-Type: application/pgp-encrypted\r\n\r\nVersion: 1\r\n"
+            + "--b1\r\nContent-Type: application/octet-stream\r\n\r\n\(Self.armor)\r\n--b1--\r\n"
+        let shown = IncomingMessage.undecryptedMessage(Data(mail.utf8), reason: "The prompt was cancelled.")
+        let text = try XCTUnwrap(String(data: shown, encoding: .utf8))
+
+        XCTAssertTrue(text.hasPrefix("From: alice@example.com\r\nSubject: Hi\r\nMIME-Version: 1.0\r\n"), text)
+        XCTAssertEqual(RawMessage.contentType(of: shown), "text/plain; charset=utf-8")
+        XCTAssertTrue(text.contains("could not decrypt this message"), text)
+        XCTAssertTrue(text.contains("The prompt was cancelled."), text)
+        XCTAssertFalse(text.contains("PGP MESSAGE"), "the ciphertext made Mail's indexer loop")
+        XCTAssertFalse(RawMessage.pgpContent(of: shown).isEncrypted)
+    }
+
+    /// The explanation takes the whole message's place, so it must not hide
+    /// text or attachments the reader could see without decrypting.
+    func testHoldsOnlyCiphertext() {
+        let only = RawMessage.holdsOnlyCiphertext
+        let header = "From: a@example.com\r\n"
+        XCTAssertTrue(only(Data("\(header)\r\n\(Self.armor)\r\n".utf8)))
+        XCTAssertTrue(only(Data("\(header)Content-Transfer-Encoding: base64\r\n\r\n"
+            .utf8) + Data(Self.armor.utf8).base64EncodedData()))
+
+        XCTAssertFalse(only(Data("\(header)\r\nSee below:\r\n\(Self.armor)\r\n".utf8)))
+        XCTAssertFalse(only(Data("\(header)\r\n\(Self.armor)\r\nRegards\r\n".utf8)))
+        XCTAssertFalse(only(Data("\(header)\r\n\(Self.armor)\r\nand\r\n\(Self.armor)\r\n".utf8)))
+        XCTAssertFalse(only(Data(("\(header)Content-Type: multipart/mixed; boundary=\"m\"\r\n\r\n"
+            + "--m\r\n\r\n\(Self.armor)\r\n--m\r\nContent-Type: image/png\r\n\r\nx\r\n--m--\r\n").utf8)))
+    }
+
+    func testDecryptionFailureReason_namesTheHelperOnlyWhenXPCFailed() {
+        let interrupted = NSError(domain: NSCocoaErrorDomain, code: NSXPCConnectionInterrupted)
+        XCTAssertEqual(IncomingMessage.decryptionFailureReason(interrupted), GPGXPCError.hostAppNotRunningMessage)
+        XCTAssertEqual(IncomingMessage.decryptionFailureReason(GPGXPCError.make(.gpgFailed, message: "No key.")),
+                       "No key.")
+        XCTAssertEqual(IncomingMessage.decryptionFailureReason(
+            NSError(domain: "other", code: 1, userInfo: [NSLocalizedDescriptionKey: "Other."])), "Other.")
     }
 }

@@ -111,14 +111,33 @@ nonisolated enum RawMessage {
             && parameter("protocol", in: contentType)?.lowercased() == "application/pgp-encrypted"
     }
 
+    /// Whether nothing in the message can be read without decrypting it: it is
+    /// multipart/encrypted, or a single text part holding one armoured block
+    /// and no other text. Mail that quotes a block, or has other parts, is not.
+    static func holdsOnlyCiphertext(_ data: Data) -> Bool {
+        if isMIMEEncrypted(data) { return true }
+        guard let headersEnd = endOfHeaders(in: data),
+              mediaType(of: contentType(of: data) ?? "text/plain") == "text/plain" else { return false }
+        var body = Data(data[headersEnd.upperBound...])
+        if headerValues("content-transfer-encoding", in: data).first?.lowercased() == "base64" {
+            body = Data(base64Encoded: body, options: .ignoreUnknownCharacters) ?? Data()
+        }
+        // Lenient: a stray byte in damaged armour is no reason to say less.
+        // swiftlint:disable:next optional_data_string_conversion
+        let text = String(decoding: body, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        let end = "-----END PGP MESSAGE-----"
+        return text.hasPrefix("-----BEGIN PGP MESSAGE-----") && text.hasSuffix(end)
+            && text.components(separatedBy: end).count == 2
+    }
+
     /// `message` with its body replaced by `entity`, a MIME entity (headers,
     /// blank line, body) such as the signed part of a multipart/signed message.
     /// The envelope keeps every header but its Content-* ones; the entity's
     /// Content-* headers say what the new body is. Its other headers have no
     /// meaning in a part (RFC 2045 §9) and are dropped: a From in the signed
     /// part would become a second sender that nothing checked. Written with
-    /// CRLF throughout, the canonical form `signedParts` already returns
-    /// entities in.
+    /// `message`'s line endings: Mail passes its stored form, with LF, and
+    /// shows a decoded message with CRLF as one without content.
     static func replacingBody(of message: Data, with entity: Data) -> Data {
         let entity = normalizedToCRLF(entity)
         // Not `endOfHeaders`: an entity may start with the blank line (no
@@ -134,7 +153,25 @@ nonisolated enum RawMessage {
         let isContentHeader = { (field: String) in field.lowercased().hasPrefix("content-") }
         let fields = headerFields(in: headerBlock(in: message)).filter { !isContentHeader($0) }
             + headerFields(in: entityHeaders).filter(isContentHeader)
-        return Data(fields.map { $0 + "\r\n" }.joined().utf8) + blankLineAndBody
+        let result = Data(fields.map { $0 + "\r\n" }.joined().utf8) + blankLineAndBody
+        return usesCRLF(message) ? result : normalizedToLF(result)
+    }
+
+    /// Whether the first line ends in CRLF. The first alone decides: a stray
+    /// CRLF in the body says nothing about how the message is stored.
+    private static func usesCRLF(_ message: Data) -> Bool {
+        guard let newline = message.firstIndex(of: UInt8(ascii: "\n")) else { return true }
+        return message[..<newline].last == UInt8(ascii: "\r")
+    }
+
+    /// `data` with every CRLF turned into LF.
+    private static func normalizedToLF(_ data: Data) -> Data {
+        var out = Data(capacity: data.count)
+        for byte in data {
+            if byte == UInt8(ascii: "\n"), out.last == UInt8(ascii: "\r") { out.removeLast() }
+            out.append(byte)
+        }
+        return out
     }
 
     /// The fields of a header block, each with its continuation lines.

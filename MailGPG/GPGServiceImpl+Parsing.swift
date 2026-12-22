@@ -244,6 +244,47 @@ extension GPGServiceImpl {
         return .plain
     }
 
+    /// Why `gpg --decrypt` failed, in words for the reader, from its status
+    /// lines. gpg also writes NO_SECKEY for a key it has when the prompt was
+    /// cancelled or the passphrase wrong, so the error code of
+    /// `ERROR pkdecrypt_failed` (libgpg-error, low 16 bits) decides first.
+    func decryptionFailure(status: String) -> String {
+        let lines = status.components(separatedBy: "\n")
+        var missingKeys: [String] = []
+        var keyError: UInt32?
+        for line in lines {
+            let fields = line.components(separatedBy: " ")
+            switch statusKeyword(of: line) {
+            case "NO_SECKEY" where fields.count >= 3:
+                missingKeys.append(fields[2])
+            case "ERROR" where fields.count >= 4 && fields[2] == "pkdecrypt_failed":
+                keyError = keyError ?? UInt32(fields[3]).map { $0 & 0xFFFF }
+            default: break
+            }
+        }
+
+        switch keyError {
+        case 99, 198: // GPG_ERR_CANCELED, GPG_ERR_FULLY_CANCELED
+            return "The passphrase prompt was cancelled. Open the message again to be asked again."
+        case 11: // GPG_ERR_BAD_PASSPHRASE
+            return "The passphrase was wrong. Open the message again to be asked again."
+        case .some(let code) where code != 17: // GPG_ERR_NO_SECKEY
+            return "GnuPG could not use your secret key (GnuPG error \(code)). If the key is on a YubiKey or "
+                + "smartcard, make sure it is inserted; otherwise check pinentry in MailGPG's diagnostics."
+        default: break
+        }
+        if keyError != nil || !missingKeys.isEmpty {
+            // A hidden recipient's key ID is all zeros.
+            let named = missingKeys.filter { $0.contains { $0 != "0" } }
+            let list = named.isEmpty ? "" : " It was encrypted for: \(named.joined(separator: ", "))."
+            return "None of your secret keys can decrypt it.\(list)"
+        }
+        if lines.contains(where: { $0.hasPrefix("[GNUPG:] FAILURE option-parser") }) {
+            return "GnuPG rejects its configuration. Check ~/.gnupg/gpg.conf."
+        }
+        return "The encrypted data is damaged or incomplete. Ask the sender to send it again."
+    }
+
     /// Parse status lines from `gpg --verify`, read from the status file.
     func parseVerifyStatus(status: String) -> SecurityStatus {
         let combined = status
