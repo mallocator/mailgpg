@@ -30,6 +30,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         listener.start()
         serviceListener = listener
 
+        KeyUpdateSchedule.start()
+
         // Start gpg-agent in the background so it is ready before the first
         // sign / decrypt operation.  Failures are non-fatal — the agent will
         // start on demand when GPG needs it; this just avoids the initial delay.

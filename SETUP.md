@@ -196,6 +196,14 @@ SKS-lineage servers are left out: they accept unverified uploads, so a stranger
 can publish a key bearing your correspondent's address and have it
 auto-imported and used.
 
+**Weekly key check** (`MailGPG/GPGServiceImpl+KeyUpdate.swift`, started by
+`KeyUpdateSchedule.swift`) — asks for revocations and replacements of the keys
+you encrypt to; README.md says what is sent to whom. keys.openpgp.org strips the
+user IDs of every revoked key and gpg imports no key without one
+([T4393](https://dev.gnupg.org/T4393), declined), so the check cuts the
+revocation signature out of such an answer and imports it alone; gpg takes it
+only if the key itself made it.
+
 **Recipient row** (`MailGPGExtension/ComposeSecurityView.swift`) — shows the key
 ID and whether the key is verified, so a key you checked in person does not look
 like one fetched off a keyserver two seconds ago.

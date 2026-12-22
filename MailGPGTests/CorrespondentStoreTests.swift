@@ -81,6 +81,29 @@ final class CorrespondentStoreTests: XCTestCase {
         }
     }
 
+    func testOnlyAddressesYouEncryptedToAreDueForAKeyCheckAWeekAfterTheLast() {
+        let now = Date()
+        store.recordPGPReceived(from: "reader@example.com")
+        store.pin(fingerprint: "KEY", for: "pinned@example.com")
+        for address in ["Alice@example.com", "bob@example.com"] { store.recordEncryptedSend(to: address) }
+        XCTAssertEqual(store.addressesDueForKeyCheck(at: now), ["alice@example.com", "bob@example.com"])
+
+        store.recordKeyCheck(for: "ALICE@example.com", at: now)
+        XCTAssertEqual(store.addressesDueForKeyCheck(at: now), ["bob@example.com"])
+        let week = CorrespondentStore.keyCheckInterval
+        XCTAssertEqual(store.addressesDueForKeyCheck(at: now + week - 1), ["bob@example.com"])
+        XCTAssertEqual(store.addressesDueForKeyCheck(at: now + week), ["alice@example.com", "bob@example.com"])
+    }
+
+    func testAReplacementKeyIsKeptUntilItIsCleared() {
+        store.recordReplacementKey("NEW", for: "Alice@example.com")
+        XCTAssertEqual(store.replacementKey(for: "alice@EXAMPLE.com"), "NEW")
+        XCTAssertNil(store.replacementKey(for: "bob@example.com"))
+
+        store.recordReplacementKey(nil, for: "alice@example.com")
+        XCTAssertNil(store.replacementKey(for: "alice@example.com"))
+    }
+
     func testReceivedMailAndWKDKeysAreWrittenOncePerDay() throws {
         for name in ["pgpReceivedFromAddress", "wkdKeyForAddress"] {
             let record = try XCTUnwrap(Self.evidence[name])

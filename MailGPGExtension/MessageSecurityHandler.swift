@@ -414,6 +414,11 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
               + "This is what key substitution looks like. Confirm the new key's "
               + "fingerprint with the recipient through another channel, then mark it "
               + "verified in Manage Keys to accept it.")
+        case .keyRevoked(let emails):
+            return encodeError(code: 9,
+                "The keys of these recipients were revoked:\n\(emails.joined(separator: ", "))\n\n"
+              + "Their owner withdrew them, perhaps because they were lost or stolen. Ask for a "
+              + "new key, or turn off encryption to send without it.")
         case .missingKeys(let emails):
             return encodeError(code: 3,
                 "The following recipients don't have a public key:\n\(emails.joined(separator: ", "))\n\n"

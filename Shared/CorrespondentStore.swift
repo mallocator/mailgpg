@@ -17,8 +17,9 @@ import Foundation
 nonisolated final class CorrespondentStore: @unchecked Sendable {
 
     /// The names under which existing installs hold their records. The host app
-    /// reads `pinnedKeys` too.
-    private enum Name {
+    /// reads them too; it writes only its own (`CorrespondentStore+KeyCheck`),
+    /// so the two processes never change the same one.
+    enum Name {
         static let pinnedKeys = "pinnedKeys"
         static let encryptedSends = "encryptedSendsByAddress"
         static let pgpReceived = "pgpReceivedFromAddress"
@@ -80,7 +81,7 @@ nonisolated final class CorrespondentStore: @unchecked Sendable {
 
     // MARK: - Storage
 
-    private func records<Value>(_ name: String) -> [String: Value] {
+    func records<Value>(_ name: String) -> [String: Value] {
         defaults?.dictionary(forKey: name) as? [String: Value] ?? [:]
     }
 
@@ -95,7 +96,7 @@ nonisolated final class CorrespondentStore: @unchecked Sendable {
 
     /// Replace the record for `email` with what `change` makes of the current
     /// one; nil writes nothing.
-    private func update<Value>(_ name: String, for email: String, change: (Value?) -> Value?) {
+    func update<Value>(_ name: String, for email: String, change: (Value?) -> Value?) {
         let key = email.lowercased()
         lock.withLock {
             var map: [String: Value] = records(name)

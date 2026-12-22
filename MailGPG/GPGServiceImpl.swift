@@ -25,17 +25,31 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
     /// Overrides the stored keyserver list. Testing only.
     private let keyserversOverride: [String]?
 
+    /// What the extension and the weekly key check remember per address.
+    let correspondents: CorrespondentStore
+
+    /// The gpg options that ask an address's mail domain for its key. Tests
+    /// ask a local keyserver instead: a Web Key Directory needs HTTPS on the
+    /// domain itself.
+    let mailDomainLookup: [String]
+
     init(gnupgHome: String? = nil, protectSubject: Bool? = nil, pinnedKeys: [String: String]? = nil,
-         keyservers: [String]? = nil) {
+         keyservers: [String]? = nil, correspondents: CorrespondentStore = GPGServiceImpl.sharedCorrespondents,
+         mailDomainLookup: [String] = ["--auto-key-locate", "clear,nodefault,wkd"]) {
         self.gnupgHome = gnupgHome
         self.protectSubjectOverride = protectSubject
         self.pinnedKeysOverride = pinnedKeys
         self.keyserversOverride = keyservers
+        self.correspondents = correspondents
+        self.mailDomainLookup = mailDomainLookup
         super.init()
     }
 
     /// UserDefaults is thread-safe; the SDK does not mark it Sendable.
     nonisolated(unsafe) private static let defaults = UserDefaults(suiteName: "group.net.pyxzl.mailgpg")
+
+    /// One store per process: see `CorrespondentStore`.
+    static let sharedCorrespondents = CorrespondentStore(defaults: defaults)
 
     static func logNSError(_ error: NSError, prefix: StaticString) {
         log.error("\(prefix, privacy: .public) domain=\(error.domain, privacy: .public) code=\(error.code)")
@@ -66,8 +80,8 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
     /// The fingerprint the extension pinned for this address
     /// (`GPGService.pin(fingerprint:for:)`), if any.
     func pinnedFingerprint(for email: String) -> String? {
-        let map = pinnedKeysOverride ?? (Self.defaults?.dictionary(forKey: "pinnedKeys") as? [String: String])
-        return map?[email.lowercased()]
+        guard let pinnedKeysOverride else { return correspondents.pinnedFingerprint(for: email) }
+        return pinnedKeysOverride[email.lowercased()]
     }
 
     /// Returns the current keyserver list from shared UserDefaults.
@@ -87,13 +101,18 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
     /// Machine-readable `[GNUPG:]` status lines are NOT read from either
     /// stream — see `gpgWithStatus` for why, and use that when you need them.
     func gpg(_ args: [String], input: Data? = nil) throws -> (stdout: Data, stderr: String, exitCode: Int32) {
-        let path = try GPGLocator.locate()
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: path)
         // --no-tty: never attempt to open or read from a TTY.
         // Without this a background process with no terminal can hang waiting
         // for input that will never come.
-        process.arguments = ["--no-tty"] + args
+        try run(GPGLocator.locate(), args: ["--no-tty"] + args, input: input)
+    }
+
+    /// Runs gpg, or the GnuPG tool at `path`, with its output captured as `gpg` describes.
+    func run(_ path: String, args: [String], input: Data? = nil)
+        throws -> (stdout: Data, stderr: String, exitCode: Int32) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: path)
+        process.arguments = args
 
         // Strip the Xcode dylib injection var so GPG doesn't choke on it.
         // Also clear GPG_TTY — we're a GUI app with no terminal; pinentry-mac

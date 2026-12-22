@@ -119,6 +119,33 @@ The policy is off by default: it withholds a working feature on a guess about
 someone else's mail client, and when it guesses wrong the extension looks
 broken.
 
+## Revoked and replaced keys
+
+Once a week the helper checks the keys of the people you have encrypted mail
+to, because GnuPG asks nobody by itself and would go on using a key its owner
+has withdrawn. For each of these addresses it asks:
+
+- the address's own mail domain (Web Key Directory), by address
+- every keyserver in your settings, by the key's fingerprint, not the address
+
+So the domain and those keyservers learn, once a week, that somebody at your IP
+address holds these keys. The requests go through GnuPG's own network service
+(`dirmngr`) and follow its proxy and Tor settings. Nobody is asked about people
+you never encrypted to. The check runs while the Mac is online; a server that is
+down is asked again the next week.
+
+What it finds:
+
+- **Revoked key:** the compose panel shows "key revoked" and an encrypted send
+  stops. Ask the person for a new key. If a new key for the address turns up in
+  the lookup, the panel shows "key changed" instead.
+- **The mail domain publishes a different key:** the panel shows "key changed"
+  and the send stops. Confirm the new fingerprint with the person, then mark
+  the key verified in **Manage Keys** to accept it. To keep using the old key,
+  delete the new one there.
+
+It never accepts a new key by itself.
+
 ## Options
 
 All three live in the compose panel and are off, or conservative, by default.
@@ -170,6 +197,10 @@ for that address changed since you last wrote to them. That is what key
 substitution looks like, so confirm the new fingerprint with the person through
 another channel, then mark it verified in Manage Keys to accept it.
 
+**"The keys of these recipients were revoked."** The person withdrew the key, for
+example because it was lost or stolen. Ask for a new one, or turn off encryption
+for this mail.
+
 **Watching what it's doing:**
 
 ```bash
@@ -209,7 +240,8 @@ a resolved key for every To, Cc and Bcc address and fails otherwise, instead of
 going out encrypted to fewer people, as old ciphertext after an edit, or as
 plaintext.
 
-New: Autocrypt, protected subject lines, and the offer policy described above.
+New: Autocrypt, protected subject lines, the offer policy and the weekly check for
+revoked and replaced keys described above.
 The app registers its own launch agent with `SMAppService` instead of the cask
 writing one, which Homebrew 7's sandboxed cask steps can no longer start.
 

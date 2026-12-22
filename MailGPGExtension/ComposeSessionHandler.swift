@@ -123,31 +123,28 @@ nonisolated final class ComposeSessionHandler: NSObject, MEComposeSessionHandler
                     ? try await GPGService.shared.lookupKey(email: email)
                     : localKeysByEmail[email]
 
-                if let key {
-                    // Trust on first use. Encryption runs with --trust-model
-                    // always, so GPG will happily encrypt to whatever key turns
-                    // up for an address — including one that replaced the key
-                    // you used last week. Remember the fingerprint per address
-                    // and refuse silently swapping it.
-                    if key.viaWKD { GPGService.shared.recordWKDKey(for: email) }
-                    let pinned = GPGService.shared.pinnedFingerprint(for: email)
-                    if let pinned, key.replacesPin(pinned, for: email) {
-                        keyStatus[email] = .keyChanged
-                        recipientKeys[email] = key
-                        annotations[address] = .error(withLocalizedDescription:
-                            "Key changed (was \(String(pinned.suffix(8))), now \(key.keyID))")
-                    } else {
-                        // Either first contact, the same key as last time, or a
-                        // key whose user ID for this address the user verified
-                        // locally — verifying is the deliberate act that accepts
-                        // a replacement.
-                        GPGService.shared.pin(fingerprint: key.fingerprint, for: email)
-                        keyStatus[email] = .found
-                        recipientKeys[email] = key
-                        annotations[address] = .success(withLocalizedDescription: "Key: \(key.keyID)")
-                    }
-                } else {
-                    keyStatus[email] = .notFound
+                // Trust on first use: remember the fingerprint per address and
+                // refuse silently swapping it.
+                let pinned = GPGService.shared.pinnedFingerprint(for: email)
+                let status = RecipientKeyStatus(key: key, for: email, pinned: pinned)
+                keyStatus[email] = status
+                recipientKeys[email] = key
+                if let key, key.viaWKD { GPGService.shared.recordWKDKey(for: email) }
+
+                switch (status, key) {
+                case (.found, let key?):
+                    // Either first contact, the same key as last time, or a
+                    // key whose user ID for this address the user verified
+                    // locally — verifying is the deliberate act that accepts
+                    // a replacement.
+                    GPGService.shared.pin(fingerprint: key.fingerprint, for: email)
+                    annotations[address] = .success(withLocalizedDescription: "Key: \(key.keyID)")
+                case (.keyRevoked, let key?):
+                    annotations[address] = .error(withLocalizedDescription: "Key \(key.keyID) was revoked")
+                case (.keyChanged, let key?):
+                    annotations[address] = .error(withLocalizedDescription:
+                        "Key changed (was \(String(pinned?.suffix(8) ?? "unknown")), now \(key.keyID))")
+                default:
                     let message = shouldEncrypt ? "No public key" : "No local public key"
                     annotations[address] = .warning(withLocalizedDescription: message)
                 }

@@ -9,7 +9,21 @@ nonisolated enum RecipientKeyStatus: Equatable {
     case notFound
     /// A key exists, but it is not the one last used for this address.
     case keyChanged
+    /// The key last used for this address was revoked, and no other was found.
+    case keyRevoked
     case loading
+
+    /// What the key found for `address` means for a send. Encryption runs with
+    /// `--trust-model always`, so gpg encrypts to whatever key turns up for an
+    /// address, also one that replaced the key used last week.
+    init(key: KeyInfo?, for address: String, pinned: String?) {
+        guard let key else { self = .notFound; return }
+        if key.isRevoked {
+            self = .keyRevoked
+        } else {
+            self = key.replacesPin(pinned, for: address) ? .keyChanged : .found
+        }
+    }
 }
 
 /// The decisions `encode()` makes before it calls GPG: whom to encrypt to and
@@ -31,6 +45,7 @@ nonisolated enum OutgoingMessage {
         /// window, or a message without its session header.
         case noComposeState
         case keyChanged([String])
+        case keyRevoked([String])
         case missingKeys([String])
         /// The recipient annotation has not finished, or not yet run, for
         /// these addresses.
@@ -85,6 +100,8 @@ nonisolated enum OutgoingMessage {
         guard !all.isEmpty else { return .success(Recipients()) }
         guard let status else { return .failure(.noComposeState) }
 
+        let revoked = all.filter { status[$0] == .keyRevoked }
+        if !revoked.isEmpty { return .failure(.keyRevoked(revoked)) }
         let changed = all.filter { status[$0] == .keyChanged }
         if !changed.isEmpty { return .failure(.keyChanged(changed)) }
         let missing = all.filter {

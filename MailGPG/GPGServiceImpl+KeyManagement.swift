@@ -11,7 +11,7 @@ extension GPGServiceImpl {
     func lookupKey(email: String,
                    reply: @escaping (Data?, Error?) -> Void) {
         do {
-            if let key = try resolveKey(email: email, forEncryption: true) {
+            if let key = try resolveKey(email: email, forEncryption: true) ?? revokedPinnedKey(for: email) {
                 reply(try xpcEncode(key), nil)
             } else {
                 reply(nil, nil)
@@ -60,11 +60,20 @@ extension GPGServiceImpl {
             // you verified (`KeyInfo.locallyVerified`).
             let (localOut, _, localCode) = try gpg(
                 ["--list-keys", "--with-colons", "--fixed-list-mode", "--with-sig-check", "--", email])
-            if localCode == 0, let key = usableKey(for: email, in:
-                parseColonOutput(String(gpgOutput: localOut), wantSecretKeys: false,
-                                 ownKeyIDs: ownKeyIDs()),
-                forEncryption: forEncryption, pinned: pinned) {
-                return key
+            if localCode == 0 {
+                let local = parseColonOutput(String(gpgOutput: localOut), wantSecretKeys: false,
+                                             ownKeyIDs: ownKeyIDs())
+                // The mail domain published this key instead of the pinned one
+                // (`updateCorrespondentKeys`). It wins over the pinned one, so
+                // the caller's pin check stops the send until you verify it.
+                let replacement = correspondents.replacementKey(for: email)
+                if let key = usableKey(for: email, in: local.filter { $0.fingerprint == replacement },
+                                       forEncryption: forEncryption), key.isUsable() {
+                    return key
+                }
+                if let key = usableKey(for: email, in: local, forEncryption: forEncryption, pinned: pinned) {
+                    return key
+                }
             }
 
             // ── Step 2: Web Key Directory, on its own ─────────────────────

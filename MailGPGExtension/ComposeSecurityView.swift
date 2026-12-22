@@ -131,7 +131,7 @@ struct ComposeSecurityView: View {
                         Text(state.canEncrypt ? "Encryption available" : "Encryption unavailable")
                             .font(.callout)
                         if !state.canEncrypt && !state.recipientKeyStatus.isEmpty {
-                            Text("Some recipients are missing a public key.")
+                            Text("Some recipients have no usable key.")
                                 .font(.caption2)
                                 .foregroundStyle(.orange)
                         }
@@ -299,7 +299,7 @@ private struct RecipientRow: View {
             Image(systemName: verified ? "key.fill" : "key")
                 .font(.caption)
                 .foregroundStyle(verified ? Color.green : Color.orange)
-        case .keyChanged:
+        case .keyChanged, .keyRevoked:
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.caption)
                 .foregroundStyle(Color.red)
@@ -327,14 +327,14 @@ private struct RecipientRow: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
-        case .keyChanged:
+        case .keyChanged, .keyRevoked:
             VStack(alignment: .trailing, spacing: 0) {
-                Text(key?.keyID ?? "changed")
+                Text(key?.keyID ?? "unknown")
                     .font(.caption2)
                     .monospaced()
                     .textSelection(.enabled)
                     .foregroundStyle(Color.red)
-                Text("key changed")
+                Text(status == .keyRevoked ? "key revoked" : "key changed")
                     .font(.caption2)
                     .foregroundStyle(Color.red)
             }

@@ -95,6 +95,8 @@ import Foundation
     /// Look up a key for `email`. Checks the local keychain first; falls back
     /// to the keyserver if not found. Returns a JSON-encoded `KeyInfo`, or
     /// `nil` data (+ no error) when the key genuinely doesn't exist anywhere.
+    /// The key is a revoked one when the address's pinned key was revoked and
+    /// no other was found.
     func lookupKey(
         email: String,
         reply: @escaping (_ keyInfoJSON: Data?, Error?) -> Void

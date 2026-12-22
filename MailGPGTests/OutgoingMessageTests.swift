@@ -209,6 +209,11 @@ final class OutgoingMessageTests: XCTestCase {
         let fingerprints = ["c@x": "FC"]
         XCTAssertEqual(recipients(visible: ["a@x", "b@x", "c@x"], status: status, fingerprints: fingerprints),
                        .failure(.keyChanged(["c@x"])))
+        var withRevoked = status
+        withRevoked["d@x"] = .keyRevoked
+        XCTAssertEqual(recipients(visible: ["a@x", "b@x", "c@x", "d@x"], status: withRevoked,
+                                  fingerprints: fingerprints),
+                       .failure(.keyRevoked(["d@x"])))
         XCTAssertEqual(recipients(visible: ["a@x", "b@x"], status: status), .failure(.missingKeys(["b@x"])))
         XCTAssertEqual(recipients(visible: ["a@x"], status: status), .failure(.stillLoading(["a@x"])))
     }
