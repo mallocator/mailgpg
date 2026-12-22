@@ -295,6 +295,22 @@ final class RawMessageTests: XCTestCase {
                        + "Content-Type: multipart/encrypted; boundary=e\r\n\r\n--e\r\ncipher\r\n")
     }
 
+    /// Thunderbird repeats From and Subject in the signed part (protected
+    /// headers). Moved up next to the envelope's they would be a second From,
+    /// which the signer check has not seen.
+    func testReplacingBody_takesOnlyContentHeadersFromTheEntity() {
+        let message = Data("From: alice@example.com\r\nContent-Type: multipart/signed\r\n\r\n--s".utf8)
+        func replaced(_ entity: String) -> String? {
+            String(data: RawMessage.replacingBody(of: message, with: Data(entity.utf8)), encoding: .utf8)
+        }
+        let from = "From: alice@example.com\r\n"
+        XCTAssertEqual(replaced("Content-Type: text/plain;\r\n protected-headers=v1\r\n"
+                                + "From: service@bank.example\r\nSubject: Hi\r\n there\r\n\r\nFrom: text\r\n\r\nBye"),
+                       from + "Content-Type: text/plain;\r\n protected-headers=v1\r\n\r\nFrom: text\r\n\r\nBye")
+        XCTAssertEqual(replaced(" folded\r\nFrom: service@bank.example"), from + "\r\n", "headers only")
+        XCTAssertEqual(replaced("\r\nHello\r\n\r\nBye"), from + "\r\nHello\r\n\r\nBye", "no headers")
+    }
+
     // MARK: - Header values
 
     func testHeaderValues_unfoldsAFoldedFrom() {

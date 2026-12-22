@@ -301,6 +301,26 @@ the passphrase, reopen the message, and it shows decrypted with no second
 prompt. Quitting the host app while the prompt is up should show the raw
 message at once.
 
+## A verified signature is no longer an attachment
+
+**No signature attachment** (`Shared/IncomingMessage.swift`): Mail could hang
+after sending a signed message without attachments, and the message was gone
+after a force quit
+([mahaupt/mailgpg#20](https://github.com/mahaupt/mailgpg/issues/20)). Two of
+Mail's threads wait for each other. One holds the only write connection to
+Mail's database and waits for the message's attachments; the other makes the
+attachment, and needs that connection to store that the message is signed. Mail
+counts the PGP signature part as an attachment, so every signed message was at
+risk. Once the signature is verified, Mail now gets the signed content without
+that part, and `signature.asc` no longer shows on the message. A signature that
+does not verify is still shown whole. The message as sent and stored is
+unchanged.
+
+This comes from the hang report and Mail's own code on macOS 27.2; the hang
+itself was not reproduced. Still open: a signed or encrypted message with a real
+attachment has both threads too. That is Mail's bug, and the extension could only
+avoid it by not reporting signatures and encryption at all.
+
 ## The send path fails closed
 
 **Every recipient needs a key** (`Shared/OutgoingMessage.swift`) — `encode`

@@ -148,4 +148,22 @@ nonisolated enum IncomingMessage {
             reason: "Signed by \(signerList), but this message claims to be from \(from). "
                   + "The signature does not authenticate the sender.")
     }
+
+    /// What Mail is given to display for a multipart/signed `message` whose
+    /// signature was checked: the signed entity under the message's headers
+    /// when Mail is told of signers or encryption, else the message as it is.
+    ///
+    /// Mail counts an application/pgp-signature part as an attachment. It holds
+    /// its database's only write connection while it waits for attachments to
+    /// be made, and making one stores the flags of a message with signers or
+    /// encryption, which needs that connection. Sending a signed message hung
+    /// there and lost it (mahaupt/mailgpg#20).
+    static func displayedMessage(_ message: Data, signedEntity: Data, status: SecurityStatus,
+                                 wasEncrypted: Bool = false) -> Data {
+        switch status {
+        case .signed, .encrypted: break
+        default: guard wasEncrypted else { return message }
+        }
+        return RawMessage.replacingBody(of: message, with: signedEntity)
+    }
 }

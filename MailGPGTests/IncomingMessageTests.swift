@@ -155,4 +155,36 @@ final class IncomingMessageTests: XCTestCase {
         XCTAssertEqual(check(.encrypted(signers: []), from: []), .encrypted(signers: []))
         XCTAssertEqual(check(.plain, from: []), .plain)
     }
+
+    // MARK: - What Mail is given to display
+
+    private static let signedEntity = "Content-Type: text/plain; charset=utf-8\r\n\r\nHello"
+
+    private static let signedMail = "From: alice@example.com\r\nSubject: Hi\r\nMIME-Version: 1.0\r\n"
+        + "Content-Type: multipart/signed; protocol=\"application/pgp-signature\"; boundary=\"b1\"\r\n\r\n"
+        + "--b1\r\n\(signedEntity)\r\n--b1\r\n"
+        + "Content-Type: application/pgp-signature; name=\"signature.asc\"\r\n\r\n"
+        + "-----BEGIN PGP SIGNATURE-----\r\niQ==\r\n-----END PGP SIGNATURE-----\r\n--b1--\r\n"
+
+    private func displayed(_ status: SecurityStatus, wasEncrypted: Bool = false) throws -> String {
+        let message = Data(Self.signedMail.utf8)
+        let signed = try XCTUnwrap(RawMessage.signedParts(of: message)).signed
+        let data = IncomingMessage.displayedMessage(message, signedEntity: signed, status: status,
+                                                    wasEncrypted: wasEncrypted)
+        return try XCTUnwrap(String(data: data, encoding: .utf8))
+    }
+
+    /// Mail counts the signature part as an attachment. Saving it while it
+    /// stores the flags of a message with signers deadlocks Mail (MGP-70).
+    func testDisplayedMessage_reportedAsSignedOrEncryptedHasNoSignaturePart() throws {
+        let expected = "From: alice@example.com\r\nSubject: Hi\r\nMIME-Version: 1.0\r\n" + Self.signedEntity
+        XCTAssertEqual(try displayed(.signed(signers: [alice])), expected)
+        XCTAssertEqual(try displayed(.encrypted(signers: [alice]), wasEncrypted: true), expected)
+        XCTAssertEqual(try displayed(.signatureInvalid(reason: "bad"), wasEncrypted: true), expected)
+    }
+
+    func testDisplayedMessage_withoutAVerdictMailActsOnStaysWhole() throws {
+        XCTAssertEqual(try displayed(.signatureInvalid(reason: "bad")), Self.signedMail)
+        XCTAssertEqual(try displayed(.keyNotFound(keyID: "AAAAAAAA")), Self.signedMail)
+    }
 }

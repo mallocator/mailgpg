@@ -526,7 +526,10 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
                                       wasEncrypted: decryptStatus.isDecrypted,
                                       banner: protectedSubjectBanner(outer: data, plaintext: plaintext))
         }
-        return makeDecodedMessage(data: data, status: IncomingMessage.checkSignerMatchesSender(rawStatus, messageData: data))
+        let status = IncomingMessage.checkSignerMatchesSender(rawStatus, messageData: data)
+        return makeDecodedMessage(
+            data: IncomingMessage.displayedMessage(data, signedEntity: signedData, status: status),
+            status: status)
     }
 
     /// gpg --verify of a detached signature. A signature gpg rejects is
@@ -549,6 +552,7 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
             let (plaintext, decryptStatus) = try await GPGService.shared.decrypt(data: data)
             log.debug("decodedMessage: decrypt succeeded")
             var rawStatus = decryptStatus
+            var signedEntity: Data?
             // Signed inside encrypted (mutt, KMail): the decrypted entity is
             // multipart/signed, and its signature is not one gpg --decrypt
             // sees. Without verifying it the message read "encrypted, no
@@ -558,11 +562,16 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
                let signature = await signatureStatus(signed: signedData, signature: signatureData) {
                 log.debug("decodedMessage: verified the signed entity inside the encryption")
                 rawStatus = .nested(decryption: decryptStatus, signature: signature)
+                signedEntity = signedData
             }
             // Check against the envelope's From — that is the address
             // Mail displays, and therefore the claim being made.
             let status = IncomingMessage.checkSignerMatchesSender(rawStatus, messageData: data)
-            return makeDecodedMessage(data: plaintext, status: status,
+            let displayed = signedEntity.map {
+                IncomingMessage.displayedMessage(plaintext, signedEntity: $0, status: status,
+                                                 wasEncrypted: decryptStatus.isDecrypted)
+            }
+            return makeDecodedMessage(data: displayed ?? plaintext, status: status,
                                       wasEncrypted: decryptStatus.isDecrypted,
                                       banner: protectedSubjectBanner(outer: data, plaintext: plaintext))
         } catch let error as NSError {

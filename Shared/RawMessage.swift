@@ -114,13 +114,35 @@ nonisolated enum RawMessage {
     /// `message` with its body replaced by `entity`, a MIME entity (headers,
     /// blank line, body) such as the signed part of a multipart/signed message.
     /// The envelope keeps every header but its Content-* ones; the entity's
-    /// headers say what the new body is. Written with CRLF throughout, the
-    /// canonical form `signedParts` already returns entities in.
+    /// Content-* headers say what the new body is. Its other headers have no
+    /// meaning in a part (RFC 2045 §9) and are dropped: a From in the signed
+    /// part would become a second sender that nothing checked. Written with
+    /// CRLF throughout, the canonical form `signedParts` already returns
+    /// entities in.
     static func replacingBody(of message: Data, with entity: Data) -> Data {
+        let entity = normalizedToCRLF(entity)
+        // Not `endOfHeaders`: an entity may start with the blank line (no
+        // headers), and headers past its limit must not get through either.
+        let entityHeaders: Data, blankLineAndBody: Data
+        if entity.starts(with: Data("\r\n".utf8)) {
+            (entityHeaders, blankLineAndBody) = (Data(), entity)
+        } else if let end = entity.range(of: Data("\r\n\r\n".utf8)) {
+            (entityHeaders, blankLineAndBody) = (entity[..<end.lowerBound], entity[(end.lowerBound + 2)...])
+        } else {
+            (entityHeaders, blankLineAndBody) = (entity, Data("\r\n".utf8))
+        }
+        let isContentHeader = { (field: String) in field.lowercased().hasPrefix("content-") }
+        let fields = headerFields(in: headerBlock(in: message)).filter { !isContentHeader($0) }
+            + headerFields(in: entityHeaders).filter(isContentHeader)
+        return Data(fields.map { $0 + "\r\n" }.joined().utf8) + blankLineAndBody
+    }
+
+    /// The fields of a header block, each with its continuation lines.
+    private static func headerFields(in headers: Data) -> [String] {
         // Lenient: headers are ASCII by specification, and a stray byte must
         // not hide a header.
         // swiftlint:disable:next optional_data_string_conversion
-        let block = String(decoding: headerBlock(in: message), as: UTF8.self)
+        let block = String(decoding: headers, as: UTF8.self)
         var fields: [String] = []
         for line in block.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" || $0 == "\r\n" }) {
             if line.first == " " || line.first == "\t", !fields.isEmpty {
@@ -129,10 +151,7 @@ nonisolated enum RawMessage {
                 fields.append(String(line))
             }
         }
-        let envelope = fields.filter { !$0.lowercased().hasPrefix("content-") }
-        var out = Data(envelope.map { $0 + "\r\n" }.joined().utf8)
-        out.append(normalizedToCRLF(entity))
-        return out
+        return fields
     }
 
     /// `message` without header `name` and its continuation lines. Everything
