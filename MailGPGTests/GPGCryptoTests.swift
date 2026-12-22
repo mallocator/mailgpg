@@ -429,6 +429,35 @@ final class GPGCryptoTests: XCTestCase {
             """
     }
 
+    /// gpg4o and Exchange gateways base64-encode the text part's armour and add
+    /// the HTML body as `PGPexch.htm.pgp`.
+    func testDecryptInlinePGP_base64ArmorWithPGPexch() throws {
+        let (armor, stderr, code) = try homedir.run(
+            ["--armor", "--trust-model", "always", "--encrypt", "--recipient", homedir.fingerprint],
+            input: Data("Gateway secret body".utf8))
+        XCTAssertEqual(code, 0, "gpg encrypt failed: \(stderr)")
+        let html = "<p>Gateway secret body</p>"
+        let message = Data("""
+            From: \(homedir.email)
+            Content-Type: multipart/mixed; boundary="MIXED"
+
+            --MIXED
+            Content-Type: text/plain; charset=UTF-8
+            Content-Transfer-Encoding: base64
+
+            \(armor.base64EncodedString(options: .lineLength76Characters))
+            \(try encryptedAttachmentPart("PGPexch.htm", content: html, by: homedir, signed: false))--MIXED--
+            """.utf8)
+        XCTAssertTrue(RawMessage.pgpContent(of: message).isEncrypted)
+
+        let (plain, status) = try decrypt(message)
+        guard case .encrypted = status else { return XCTFail("Expected .encrypted, got \(status)") }
+        let str = try XCTUnwrap(String(data: plain, encoding: .utf8))
+        XCTAssertTrue(str.contains("Gateway secret body"), "plain=\(str)")
+        XCTAssertTrue(str.contains("filename=\"PGPexch.htm\""), "plain=\(str)")
+        XCTAssertTrue(str.contains(Data(html.utf8).base64EncodedString()), "plain=\(str)")
+    }
+
     /// Signed by a key not in the keyring (no fetch on open since MGP-16),
     /// the text decrypted but `report.pdf.pgp` was dropped. Owner 2026-11-16:
     /// keep attachments signed by the same missing key ID as the text.

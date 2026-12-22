@@ -61,6 +61,58 @@ final class RawMessageTests: XCTestCase {
         XCTAssertEqual(RawMessage.pgpContent(of: Data(message.utf8)), .init(isEncrypted: false, isSigned: true))
     }
 
+    private static let base64Armor = Data("-----BEGIN PGP MESSAGE-----\r\n\r\nhQ==\r\n-----END PGP MESSAGE-----\r\n".utf8)
+        .base64EncodedString(options: .lineLength76Characters)
+
+    /// multipart/mixed as gpg4o and Exchange gateways send it (redacted), with
+    /// the armour base64-encoded in the text part and in `PGPexch.htm.pgp`.
+    private static func gpg4oMessage(textPart: String) -> Data {
+        Data("""
+        From: sender@example.com\r
+        Content-Type: multipart/mixed; boundary="_002_b1_"\r
+        MIME-Version: 1.0\r
+        \r
+        --_002_b1_\r
+        \(textPart)\r
+        --_002_b1_\r
+        Content-Type: application/octet-stream; name="PGPexch.htm.pgp"\r
+        Content-Disposition: attachment; filename="PGPexch.htm.pgp"\r
+        Content-Transfer-Encoding: base64\r
+        \r
+        \(base64Armor)\r
+        --_002_b1_--\r
+
+        """.utf8)
+    }
+
+    private static let base64TextPart = "Content-Type: text/plain; charset=UTF-8\r\n"
+        + "Content-Transfer-Encoding: base64\r\n\r\n" + base64Armor
+
+    /// The armour never appears literally, so the message was not decrypted.
+    func testPGPContent_base64ArmorInTextPart() {
+        XCTAssertEqual(RawMessage.pgpContent(of: Self.gpg4oMessage(textPart: Self.base64TextPart)),
+                       .init(isEncrypted: true, isSigned: false))
+    }
+
+    func testPGPContent_base64ArmorInNestedTextPart() {
+        let nested = "Content-Type: multipart/alternative; boundary=ALT\r\n\r\n--ALT\r\n"
+            + Self.base64TextPart + "\r\n--ALT--"
+        XCTAssertEqual(RawMessage.pgpContent(of: Self.gpg4oMessage(textPart: nested)),
+                       .init(isEncrypted: true, isSigned: false))
+    }
+
+    func testPGPContent_base64ArmorAsWholeBody() {
+        let message = Data(("From: a@example.com\r\n" + Self.base64TextPart).utf8)
+        XCTAssertEqual(RawMessage.pgpContent(of: message), .init(isEncrypted: true, isSigned: false))
+    }
+
+    /// Readable mail with an encrypted file attached has no block the host app
+    /// could decrypt as its text: taken for encrypted, it would show an error.
+    func testPGPContent_plainMailWithBase64ArmorAttachment() {
+        let message = Self.gpg4oMessage(textPart: "Content-Type: text/plain\r\n\r\nThe file is attached.")
+        XCTAssertEqual(RawMessage.pgpContent(of: message), .init(isEncrypted: false, isSigned: false))
+    }
+
     /// A signed message that quotes an armored encrypted block is signed, not
     /// encrypted: taken down the decrypt path it was labelled encrypted and its
     /// real signature was never verified.

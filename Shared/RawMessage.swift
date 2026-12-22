@@ -48,6 +48,9 @@ nonisolated enum RawMessage {
     }
 
     private static let inlineMessageMarker = Data("-----BEGIN PGP MESSAGE-----".utf8)
+    /// `inlineMessageMarker` in base64. Its 27 bytes encode to exactly these 36
+    /// characters when the armour starts the part, and they fit on its first line.
+    private static let base64MessageMarker = Data("LS0tLS1CRUdJTiBQR1AgTUVTU0FHRS0tLS0t".utf8)
     private static let inlineSignedMarker = Data("-----BEGIN PGP SIGNED MESSAGE-----".utf8)
 
     /// Classify a message from its own Content-Type first, and scan the body
@@ -75,8 +78,28 @@ nonisolated enum RawMessage {
             }
         }
         // Inline PGP (e.g. Mailvelope): the armour is in the body.
-        return PGPContent(isEncrypted: data.range(of: inlineMessageMarker) != nil,
-                          isSigned: data.range(of: inlineSignedMarker) != nil)
+        // The parts are only taken apart once the base64 marker is in there.
+        let isEncrypted = data.range(of: inlineMessageMarker) != nil
+            || (data.range(of: base64MessageMarker) != nil && hasBase64ArmorText(data))
+        return PGPContent(isEncrypted: isEncrypted, isSigned: data.range(of: inlineSignedMarker) != nil)
+    }
+
+    /// Whether a text/plain part, at any sane depth, is base64-encoded armour,
+    /// as gpg4o and Exchange gateways send it. An encrypted attachment alone
+    /// does not count: the host app has no text to decrypt then, and readable
+    /// mail would show an error. The depth limit keeps a crafted message from
+    /// overflowing the stack inside Mail.
+    private static func hasBase64ArmorText(_ entity: Data, depth: Int = 0) -> Bool {
+        guard depth < 20, let headersEnd = endOfHeaders(in: entity) else { return false }
+        let contentType = contentType(of: entity) ?? "text/plain"
+        let body = entity[headersEnd.upperBound...]
+        if mediaType(of: contentType).hasPrefix("multipart/") {
+            guard let boundary = parameter("boundary", in: contentType), !boundary.isEmpty else { return false }
+            return bodyParts(of: body, boundary: boundary).contains { hasBase64ArmorText($0, depth: depth + 1) }
+        }
+        return mediaType(of: contentType) == "text/plain"
+            && headerValues("content-transfer-encoding", in: entity).first?.lowercased() == "base64"
+            && body.range(of: base64MessageMarker) != nil
     }
 
     /// Whether the message's own Content-Type is RFC 3156 multipart/encrypted.
