@@ -178,80 +178,68 @@ log stream --predicate 'subsystem == "net.pyxzl.mailgpg"' --level debug
 ## What I changed, and what I deliberately did not
 
 Commit `894213b` is the rebrand: bundle IDs, app group, Mach service, logger
-subsystems, `DEVELOPMENT_TEAM`.
+subsystems, `DEVELOPMENT_TEAM`. The rest, by subject:
 
-Commit `349cda3` is four fixes:
+**XPC gate** (`MailGPG/GPGServiceListener.swift`) — only the extension signed by
+your team may call the host app: the requirement names the bundle identifier,
+`anchor apple generic` and the team in the leaf certificate. An identifier
+alone, which any ad-hoc signed binary can claim, would make the host app a
+signing and decryption oracle for any local process.
 
-**XPC gate** (`MailGPG/GPGServiceListener.swift`) — the client requirement was
-`identifier "..."` alone, which any ad-hoc signed binary can satisfy, making the
-host app a signing and decryption oracle for any local process. Now pinned to
-`anchor apple generic` and your team's leaf certificate.
+**Signer selection** (`Shared/OutgoingMessage.swift`) — signing needs a key that
+carries the bare From address. There is no fallback to another key in the
+keyring.
 
-**Signer selection** (`MailGPGExtension/MessageSecurityHandler.swift`) — the
-From address was compared as `"Ravi <ravi@…>"` against a key's bare email, so it
-never matched with a display name present and fell through to "first key in the
-keyring". Now uses the existing `bareAddress` helper, and signing requires an
-exact match instead of falling back.
-
-**Keyserver defaults** (`MailGPGExtension/GPGService.swift`) — dropped
-`keyserver.ubuntu.com`. SKS-lineage servers accept unverified uploads, so a
-stranger can publish a key bearing your correspondent's address and have it
+**Keyserver defaults** (`MailGPGExtension/GPGService.swift`) — only servers that
+verify an address before serving a key for it. `keyserver.ubuntu.com` and other
+SKS-lineage servers are left out: they accept unverified uploads, so a stranger
+can publish a key bearing your correspondent's address and have it
 auto-imported and used.
 
 **Recipient row** (`MailGPGExtension/ComposeSecurityView.swift`) — shows the key
-ID and whether the key is verified, instead of a green "Key found" that looked
-identical for a key you checked in person and one fetched off a keyserver two
-seconds ago.
+ID and whether the key is verified, so a key you checked in person does not look
+like one fetched off a keyserver two seconds ago.
 
-All seven findings from the review are now fixed. The remaining four:
+**Status parsing** (`MailGPG/GPGServiceImpl.swift`) — `gpgWithStatus()` has GPG
+write its status to a private 0600 file, and only that is parsed for a verdict.
+GPG's human-readable output echoes user ID strings, which are chosen by whoever
+made the key, so a crafted UID there could forge one.
 
-**Status parsing** (`GPGServiceImpl.swift`) — `decrypt` tested stderr for
-`[GNUPG:] DECRYPTION_OKAY` and `verify` concatenated stdout and stderr before
-looking for `GOODSIG`. GPG's human-readable output echoes user ID strings,
-which are chosen by whoever made the key, so a crafted UID could forge a
-verdict. `gpgWithStatus()` now writes status to a private 0600 file and parses
-only that. The human-readable fallback is gone.
+**Signer identity** (`Shared/IncomingMessage.swift`) — a From address that is
+none of the signing key's live user IDs is reported as an invalid signature
+naming both addresses. GPG's status names only the primary user ID, so the host
+looks the key up and passes every address on it. Encryption status is
+unaffected.
 
-**Signer identity** (`MessageSecurityHandler.swift`) — a valid signature from
-any key rendered as signed, with no check that the signing key belongs to the
-From address. A From address that is none of the signing key's live user IDs
-is now reported as an invalid signature naming both addresses. GPG's status
-names only the primary user ID, so the host looks the key up and passes every
-address on it. Encryption status is unaffected.
+**BCC disclosure** (XPC protocol, `MailGPG/GPGServiceImpl.swift`) — BCC addresses
+go through `--hidden-recipient`. OpenPGP stamps a readable key ID per plain
+`--recipient` into the packet, which would tell the To line who was
+blind-copied.
 
-**BCC disclosure** (XPC protocol, `GPGServiceImpl.swift`) — every recipient
-fingerprint became a `--recipient`, and OpenPGP stamps a readable key ID per
-recipient into the packet, so the To line learned who was blind-copied. BCC
-addresses now go through `--hidden-recipient`.
-
-**Protected subjects** (`GPGServiceImpl+MIME.swift`) — the Subject can now
+**Protected subjects** (`MailGPG/GPGServiceImpl+MIME.swift`) — the Subject can
 travel inside the encrypted entity, with the outer one replaced by the `...`
-placeholder the decode path already recognised. **Off by default**, with a
-"Hide subject line" toggle in the compose panel: recipients whose client does
-not implement protected headers see `...` and no explanation.
+placeholder the decode path recognises. **Off by default**, with a "Hide subject
+line" toggle in the compose panel: recipients whose client does not implement
+protected headers see `...` and no explanation.
 
-## Later round: performance, trust enforcement, Autocrypt
+## Performance, trust enforcement, Autocrypt
 
-**Detection before hashing** — the content-hash cache key made every plaintext
-message Mail indexed pay a full SHA-256, and the negative cache that avoided a
-rescan grew without bound. Detection now runs first, so only PGP messages are
-hashed or cached, and the decode cache is capped at 24 entries because it holds
-decrypted plaintext.
+**Detection before hashing** — only PGP messages are hashed or cached, so
+plaintext mail that Mail indexes costs almost nothing. The decode cache is
+capped at 24 entries because it holds decrypted plaintext.
 
-**No more `gpg --card-status` per send** — both sign paths spawned it and used
-only the exit code, for a log line. With no smartcard present it starts scdaemon
-and can block for seconds. Smartcard keys still resolve when GPG needs them.
+**No `gpg --card-status` per send** — with no smartcard present it starts
+scdaemon and can block for seconds. Smartcard keys resolve when GPG needs them.
 
 **Revoked and expired signing keys** — GPG emits `REVKEYSIG` / `EXPKEYSIG`
-instead of `GOODSIG`, and neither parser knew them, so both reported the generic
-"no valid signature". A revoked key now says so.
+instead of `GOODSIG`; the message says which, rather than "no valid signature".
 
-**Recipient key pinning** — the fingerprint used for each address is remembered,
-and a different key for a known address blocks the send naming both key IDs.
-Marking the new key verified in Manage Keys accepts and re-pins it. This is not
-GnuPG's `--trust-model tofu`: in batch mode a TOFU conflict fails the encrypt
-without naming a recipient, and first contact fails too unless the default
-policy is loosened to the point of pointlessness.
+**Recipient key pinning** (`Shared/CorrespondentStore.swift`) — the fingerprint
+used for each address is remembered, and a different key for a known address
+blocks the send naming both key IDs. Marking the new key verified in Manage Keys
+accepts and re-pins it. This is not GnuPG's `--trust-model tofu`: in batch mode
+a TOFU conflict fails the encrypt without naming a recipient, and first contact
+fails too unless the default policy is loosened to the point of pointlessness.
 
 **Autocrypt** (off by default, toggle in the compose panel) — outgoing mail
 carries your public key in an `Autocrypt` header, and keys are harvested from
@@ -416,7 +404,7 @@ behaves the same way for MailKit extensions, this policy delivers automatic
 encryption for the people it should apply to, without the extension ever
 choosing it.
 
-## Testing the four
+## Testing signers, BCC and protected subjects
 
 Signer mismatch is the one worth exercising deliberately, since it changes what
 you see on legitimate mail if an address is missing from a key. Send yourself a

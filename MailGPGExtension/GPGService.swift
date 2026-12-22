@@ -334,74 +334,35 @@ actor GPGService {
         "hkps://keys.mailvelope.com",
     ]
 
-    // MARK: - Pinned recipient keys (trust on first use)
+    // MARK: - Pinned recipient keys and evidence of PGP use
 
-    private static let pinnedKeysDefault = "pinnedKeys"
+    private static let correspondents = CorrespondentStore(defaults: defaults)
 
-    /// The fingerprint last used for this address, if any.
     nonisolated func pinnedFingerprint(for email: String) -> String? {
-        let map = Self.defaults?.dictionary(forKey: Self.pinnedKeysDefault) as? [String: String]
-        return map?[email.lowercased()]
+        Self.correspondents.pinnedFingerprint(for: email)
     }
 
-    /// Record the fingerprint now in use for this address.
     nonisolated func pin(fingerprint: String, for email: String) {
-        var map = (Self.defaults?.dictionary(forKey: Self.pinnedKeysDefault) as? [String: String]) ?? [:]
-        map[email.lowercased()] = fingerprint
-        Self.defaults?.set(map, forKey: Self.pinnedKeysDefault)
+        Self.correspondents.pin(fingerprint: fingerprint, for: email)
     }
 
-    // MARK: - Evidence that a correspondent actually uses PGP
-
-    private static let encryptedSendsDefault = "encryptedSendsByAddress"
-    private static let pgpReceivedDefault    = "pgpReceivedFromAddress"
-
-    /// Note that we successfully encrypted a message to this address.
     nonisolated func recordEncryptedSend(to email: String) {
-        var map = (Self.defaults?.dictionary(forKey: Self.encryptedSendsDefault) as? [String: Date]) ?? [:]
-        map[email.lowercased()] = Date()
-        Self.defaults?.set(map, forKey: Self.encryptedSendsDefault)
+        Self.correspondents.recordEncryptedSend(to: email)
     }
 
-    /// Note that a signed or encrypted message arrived from this address, or
-    /// that it advertised a key by Autocrypt.
     nonisolated func recordPGPReceived(from email: String) {
-        let key = email.lowercased()
-        var map = (Self.defaults?.dictionary(forKey: Self.pgpReceivedDefault) as? [String: Date]) ?? [:]
-        // Only write when the day changed, so routine mail reading does not
-        // rewrite the defaults on every message Mail indexes.
-        if let seen = map[key], Calendar.current.isDateInToday(seen) { return }
-        map[key] = Date()
-        Self.defaults?.set(map, forKey: Self.pgpReceivedDefault)
+        Self.correspondents.recordPGPReceived(from: email)
     }
 
-    private static let wkdKeysDefault = "wkdKeyForAddress"
-
-    /// Note that this address publishes a key through Web Key Directory.
     nonisolated func recordWKDKey(for email: String) {
-        let key = email.lowercased()
-        var map = (Self.defaults?.dictionary(forKey: Self.wkdKeysDefault) as? [String: Date]) ?? [:]
-        if let seen = map[key], Calendar.current.isDateInToday(seen) { return }
-        map[key] = Date()
-        Self.defaults?.set(map, forKey: Self.wkdKeysDefault)
+        Self.correspondents.recordWKDKey(for: email)
     }
 
-    /// Whether this address has ever demonstrated it can handle PGP.
-    ///
-    /// A key on a keyserver is not evidence — anyone can upload one, nothing
-    /// ever expires off, and a key its owner forgot ten years ago looks exactly
-    /// like a live one. A key served from the recipient's own domain by Web Key
-    /// Directory is different: someone maintains that publication today.
-    ///
-    /// Evidence is therefore: mail they sent with PGP on it, mail we
-    /// successfully encrypted to them before, or a key published via WKD.
     nonisolated func hasPGPEvidence(for email: String) -> Bool {
-        let key = email.lowercased()
-        let sent = Self.defaults?.dictionary(forKey: Self.encryptedSendsDefault) as? [String: Date]
-        let recv = Self.defaults?.dictionary(forKey: Self.pgpReceivedDefault) as? [String: Date]
-        let wkd  = Self.defaults?.dictionary(forKey: Self.wkdKeysDefault) as? [String: Date]
-        return sent?[key] != nil || recv?[key] != nil || wkd?[key] != nil
+        Self.correspondents.hasPGPEvidence(for: email)
     }
+
+    // MARK: - Compose preferences
 
     /// Whether signing and encryption are offered only for addresses with
     /// evidence of PGP use.
