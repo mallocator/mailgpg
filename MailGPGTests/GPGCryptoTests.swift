@@ -897,6 +897,22 @@ final class GPGCryptoTests: XCTestCase {
                        "None of your secret keys can decrypt it. It was encrypted for: 1111222233334444.")
     }
 
+    /// One mail, several recipients: the error of the key the user has decides,
+    /// wherever it comes among the missing ones.
+    func testDecryptionFailure_errorOfAKeyTheUserHasBeatsAMissingKey() {
+        func reason(_ codes: Int...) -> String {
+            svc.decryptionFailure(status: codes.map {
+                "[GNUPG:] ERROR pkdecrypt_failed \($0)\n[GNUPG:] NO_SECKEY 1111222233334444\n"
+            }.joined())
+        }
+        let missing = 33_554_449, cancelled = 83_886_179, badPassphrase = 67_108_875
+        XCTAssertTrue(reason(missing, cancelled).contains("prompt was cancelled"))
+        XCTAssertTrue(reason(missing, badPassphrase).contains("passphrase was wrong"))
+        XCTAssertTrue(reason(cancelled, missing).contains("prompt was cancelled"))
+        XCTAssertTrue(reason(missing, cancelled, badPassphrase).contains("prompt was cancelled"))
+        XCTAssertTrue(reason(missing, missing).hasPrefix("None of your secret keys can decrypt it."))
+    }
+
     func testDecryptionFailure_hiddenRecipientHasNoKeyIDToName() {
         XCTAssertEqual(svc.decryptionFailure(status: "[GNUPG:] NO_SECKEY 0000000000000000\n"),
                        "None of your secret keys can decrypt it.")

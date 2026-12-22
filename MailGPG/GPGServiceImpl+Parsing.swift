@@ -248,9 +248,11 @@ extension GPGServiceImpl {
     /// lines. gpg also writes NO_SECKEY for a key it has when the prompt was
     /// cancelled or the passphrase wrong, so the error code of
     /// `ERROR pkdecrypt_failed` (libgpg-error, low 16 bits) decides first.
+    /// With several recipients, the error of a key the user has beats a missing one.
     func decryptionFailure(status: String) -> String {
         let lines = status.components(separatedBy: "\n")
         var missingKeys: [String] = []
+        let noSecretKey: UInt32 = 17 // GPG_ERR_NO_SECKEY
         var keyError: UInt32?
         for line in lines {
             let fields = line.components(separatedBy: " ")
@@ -258,7 +260,9 @@ extension GPGServiceImpl {
             case "NO_SECKEY" where fields.count >= 3:
                 missingKeys.append(fields[2])
             case "ERROR" where fields.count >= 4 && fields[2] == "pkdecrypt_failed":
-                keyError = keyError ?? UInt32(fields[3]).map { $0 & 0xFFFF }
+                if keyError == nil || keyError == noSecretKey {
+                    keyError = UInt32(fields[3]).map { $0 & 0xFFFF } ?? keyError
+                }
             default: break
             }
         }
@@ -268,7 +272,7 @@ extension GPGServiceImpl {
             return "The passphrase prompt was cancelled. Open the message again to be asked again."
         case 11: // GPG_ERR_BAD_PASSPHRASE
             return "The passphrase was wrong. Open the message again to be asked again."
-        case .some(let code) where code != 17: // GPG_ERR_NO_SECKEY
+        case .some(let code) where code != noSecretKey:
             return "GnuPG could not use your secret key (GnuPG error \(code)). If the key is on a YubiKey or "
                 + "smartcard, make sure it is inserted; otherwise check pinentry in MailGPG's diagnostics."
         default: break
