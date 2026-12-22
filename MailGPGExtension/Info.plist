@@ -12,6 +12,18 @@
 				<string>MEComposeSessionHandler</string>
 				<string>MEMessageSecurityHandler</string>
 			</array>
+			<key>MEComposeSession</key>
+			<dict>
+				<key>MEComposeIcon</key>
+				<string>icon-menu</string>
+				<key>MEComposeIconToolTip</key>
+				<string>Sign and encrypt with OpenPGP</string>
+			</dict>
+			<key>MEMessageSecurity</key>
+			<dict>
+				<key>MEMessageSecurityIcon</key>
+				<string>icon-menu</string>
+			</dict>
 		</dict>
 		<key>NSExtensionPointIdentifier</key>
 		<string>com.apple.email.extension</string>

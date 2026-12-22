@@ -1,0 +1,23 @@
+<!-- Source of the app icon, drawn for this project (same license as the repo). Each PNG is
+     rsvg-convert -w <pixels> -h <pixels> design/AppIcon.svg -o <file>; no other step. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2fae7d"/>
+      <stop offset="1" stop-color="#0b5c4b"/>
+    </linearGradient>
+    <mask id="gap">
+      <rect width="1024" height="1024" fill="#fff"/>
+      <path d="M180 282 L468 516 Q512 550 556 516 L844 282" fill="none" stroke="#000" stroke-width="40"/>
+      <rect x="532" y="532" width="330" height="284" rx="66" fill="#000"/>
+      <circle cx="697" cy="546" r="128" fill="#000"/>
+    </mask>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#tile)"/>
+  <g mask="url(#gap)">
+    <rect x="204" y="284" width="616" height="436" rx="56" fill="#fff"/>
+  </g>
+  <path d="M625 590 V546 A72 72 0 0 1 769 546 V590" fill="none" stroke="#ffd166" stroke-width="44"/>
+  <rect x="568" y="568" width="258" height="212" rx="38" fill="#ffd166"/>
+  <path d="M697 640 a28 28 0 0 1 16 51 v29 a16 16 0 0 1 -32 0 v-29 a28 28 0 0 1 16 -51 z" fill="#0b5c4b"/>
+</svg>
