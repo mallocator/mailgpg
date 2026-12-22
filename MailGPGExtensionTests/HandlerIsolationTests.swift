@@ -33,6 +33,18 @@ private final class FakeContext: MEComposeContext {
     override var shouldEncrypt: Bool { true }
 }
 
+/// A window with a sender, so a prepared Autocrypt header fits its From address.
+private final class AutocryptSession: MEComposeSession {
+    private static let id = UUID()
+
+    override var sessionID: UUID { Self.id }
+    override var mailMessage: MEMessage { makeFake(AutocryptMessage.self) }
+}
+
+private final class AutocryptMessage: MEMessage {
+    override var fromAddress: MEEmailAddress { MEEmailAddress(rawString: "Me <me@example.com>") }
+}
+
 private func makeFake<T: NSObject>(_ type: T.Type) -> T {
     (type as NSObject.Type).init() as! T
 }
@@ -137,5 +149,23 @@ final class HandlerIsolationTests: XCTestCase {
 
         XCTAssertNil(MessageSecurityHandler.undecrypted(
             Data("Subject: Hi\r\n\r\nLook at this:\r\n\(armor)".utf8), reason: "No key."))
+    }
+
+    /// The header is built when the window opens; the setting at send time
+    /// decides whether it goes out (MGP-106).
+    func testAutocryptHeaderIsLeftOutOnceTurnedOff() throws {
+        let session = makeFake(AutocryptSession.self)
+        let state = ComposeStateStore.shared.register(session)
+        defer { ComposeStateStore.shared.remove(session.sessionID) }
+        let header = try XCTUnwrap(AutocryptHeader.value(for: "me@example.com", keyData: Data([0x99, 0x01])))
+        state.autocryptHeader = header
+
+        let handler = ComposeSessionHandler()
+        handler.isAutocryptEnabled = { true }
+        XCTAssertEqual(handler.additionalHeaders(for: session)["Autocrypt"], [header])
+        handler.isAutocryptEnabled = { false }
+        let turnedOff = handler.additionalHeaders(for: session)
+        XCTAssertNil(turnedOff["Autocrypt"])
+        XCTAssertEqual(turnedOff["X-MailGPG-SessionID"], [session.sessionID.uuidString])
     }
 }

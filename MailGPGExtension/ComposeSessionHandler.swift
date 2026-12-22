@@ -19,6 +19,9 @@ extension MEEmailAddress {
 /// main actor.
 nonisolated final class ComposeSessionHandler: NSObject, MEComposeSessionHandler, @unchecked Sendable {
 
+    /// Tests replace this, so they neither read nor write the user's setting.
+    var isAutocryptEnabled: () -> Bool = { GPGService.shared.getAutocryptEnabled() }
+
     // MARK: - Session lifecycle
 
     func mailComposeSessionDidBegin(_ session: MEComposeSession) {
@@ -34,7 +37,7 @@ nonisolated final class ComposeSessionHandler: NSObject, MEComposeSessionHandler
     /// waits on the session state. If it is not ready by send time the message
     /// simply goes without the header — Autocrypt is opportunistic by design.
     private func prepareAutocryptHeader(for session: MEComposeSession, state: ComposeSessionState) {
-        guard GPGService.shared.getAutocryptEnabled() else { return }
+        guard isAutocryptEnabled() else { return }
         let sender = session.mailMessage.fromAddress.bareAddress
         guard !sender.isEmpty else { return }
 
@@ -179,7 +182,10 @@ nonisolated final class ComposeSessionHandler: NSObject, MEComposeSessionHandler
         // no direct reference to the originating MEComposeSession — the header is
         // the only clean bridge between the two handler types.
         var headers = ["X-MailGPG-SessionID": [session.sessionID.uuidString]]
-        if let autocrypt = ComposeStateStore.shared.state(for: session.sessionID)?.autocryptHeader {
+        // The header was prepared when the window opened; the user may have turned
+        // the setting off since.
+        if isAutocryptEnabled(),
+           let autocrypt = ComposeStateStore.shared.state(for: session.sessionID)?.autocryptHeader {
             headers["Autocrypt"] = [autocrypt]
         }
         return headers
