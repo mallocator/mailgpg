@@ -172,6 +172,21 @@ nonisolated enum OutgoingMessage {
             ?? matching.max { ($0.createdAt ?? .distantPast) < ($1.createdAt ?? .distantPast) }
     }
 
+    /// The status cached for the Sent copy of `message`: what decoding the
+    /// encoded mail reports, without running gpg. `signerKey` is looked up for
+    /// every mail, signed or not, so it names a signer only when `shouldSign`.
+    /// Trust goes through the same sender check as a received mail.
+    static func sentCopyStatus(of message: Data, shouldSign: Bool, shouldEncrypt: Bool,
+                               signerKey: KeyInfo?) -> SecurityStatus {
+        let signer = (shouldSign ? signerKey : nil).map {
+            Signer(email: $0.email, keyID: $0.keyID, fingerprint: $0.fingerprint,
+                   trustLevel: $0.validity, emails: $0.emails, addressValidity: $0.addressValidity)
+        }
+        let signers = signer.map { [$0] } ?? []
+        return IncomingMessage.checkSignerMatchesSender(
+            shouldEncrypt ? .encrypted(signers: signers) : .signed(signers: signers), messageData: message)
+    }
+
     private static func unique(_ values: [String]) -> [String] {
         var seen = Set<String>()
         return values.filter { seen.insert($0).inserted }

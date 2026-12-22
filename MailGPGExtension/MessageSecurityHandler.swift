@@ -359,15 +359,8 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
                 // Pre-build the decoded form so Mail's indexer does not decrypt
                 // the Sent copy we just produced. Keyed by the hash of the
                 // ciphertext, which is exactly the bytes Mail will hand back.
-                let signer = signerKey.map {
-                    Signer(email: $0.email, keyID: $0.keyID,
-                           fingerprint: $0.fingerprint, trustLevel: $0.trustLevel,
-                           emails: $0.emails)
-                }
-                let signers = signer.map { [$0] } ?? []
-                let status: SecurityStatus = shouldEncrypt
-                    ? .encrypted(signers: signers)
-                    : .signed(signers: signers)
+                let status = OutgoingMessage.sentCopyStatus(
+                    of: body, shouldSign: shouldSign, shouldEncrypt: shouldEncrypt, signerKey: signerKey)
                 if let decoded = Self.makeDecodedMessage(data: body, status: status,
                                                          wasEncrypted: shouldEncrypt) {
                     self.decodeCache.store(decoded, for: Self.contentKey(encodedData.rawData))

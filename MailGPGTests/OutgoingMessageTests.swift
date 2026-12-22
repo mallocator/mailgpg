@@ -245,4 +245,38 @@ final class OutgoingMessageTests: XCTestCase {
         XCTAssertNotEqual(OutgoingMessage.contentDigest(Data((head + "a").utf8)),
                           OutgoingMessage.contentDigest(Data((head + "b").utf8)))
     }
+
+    // MARK: - Status of the Sent copy
+
+    /// The user's key: ultimate owner trust, but only the address `me@x` is verified.
+    private let ownKey = KeyInfo(
+        fingerprint: "AABBCCDD112233441122334411223344AABBCCDD", keyID: "AABBCCDD",
+        email: "me@x", name: "", trustLevel: .ultimate, validity: .full,
+        hasSecretKey: true, expiresAt: nil, createdAt: nil, isRevoked: false,
+        emails: ["me@x", "alias@x"], addressValidity: ["me@x": .full, "alias@x": .marginal])
+
+    private func sentCopyStatus(from: String = "me@x", sign: Bool, encrypt: Bool) -> SecurityStatus {
+        OutgoingMessage.sentCopyStatus(of: Data("From: Me <\(from)>\r\nTo: a@x\r\n\r\nBody\r\n".utf8),
+                                       shouldSign: sign, shouldEncrypt: encrypt, signerKey: ownKey)
+    }
+
+    private func ownSigner(trust: TrustLevel) -> Signer {
+        Signer(email: "me@x", keyID: ownKey.keyID, fingerprint: ownKey.fingerprint, trustLevel: trust,
+               emails: ownKey.emails, addressValidity: ownKey.addressValidity)
+    }
+
+    /// MGP-90: the sender's key is known for an unsigned mail too, but did not sign it.
+    func testSentCopyOfUnsignedMailHasNoSigner() {
+        XCTAssertEqual(sentCopyStatus(sign: false, encrypt: true), .encrypted(signers: []))
+    }
+
+    func testSentCopyOfSignedMailListsTheSigner() {
+        XCTAssertEqual(sentCopyStatus(sign: true, encrypt: true), .encrypted(signers: [ownSigner(trust: .full)]))
+        XCTAssertEqual(sentCopyStatus(sign: true, encrypt: false), .signed(signers: [ownSigner(trust: .full)]))
+    }
+
+    func testSentCopyTrustIsThatOfTheFromAddress() {
+        XCTAssertEqual(sentCopyStatus(from: "alias@x", sign: true, encrypt: false),
+                       .signed(signers: [ownSigner(trust: .marginal)]))
+    }
 }

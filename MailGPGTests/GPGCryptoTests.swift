@@ -761,6 +761,50 @@ final class GPGCryptoTests: XCTestCase {
         XCTAssertFalse(signers[0].fingerprint.isEmpty)
     }
 
+    /// MGP-90: the status cached for the Sent copy carries the trust a real
+    /// decode reports. The key's owner trust is set apart from its validity.
+    func testSentCopyStatusMatchesTheRealDecode() throws {
+        let fp = homedir.fingerprint
+        let (_, stderr, code) = try homedir.run(["--import-ownertrust"], input: Data("\(fp):4:\n".utf8))
+        XCTAssertEqual(code, 0, stderr)
+
+        var keys: Data?
+        svc.listSecretKeys { data, _ in keys = data }
+        let key = try XCTUnwrap(xpcDecode([KeyInfo].self, from: XCTUnwrap(keys)).first)
+        XCTAssertNotEqual(key.trustLevel, key.validity)
+
+        for sign in [true, false] {
+            var encrypted: Data?
+            let reply: (Data?, Error?) -> Void = { data, error in
+                XCTAssertNil(error)
+                encrypted = data
+            }
+            if sign {
+                svc.signAndEncrypt(data: Self.testMessage, signerKeyID: fp, recipientFingerprints: [fp],
+                                   hiddenRecipientFingerprints: [], reply: reply)
+            } else {
+                svc.encrypt(data: Self.testMessage, recipientFingerprints: [fp],
+                            hiddenRecipientFingerprints: [], reply: reply)
+            }
+            let sent = try XCTUnwrap(encrypted)
+            var statusData: Data?
+            svc.decrypt(data: sent) { _, status, _ in statusData = status }
+            let decoded = IncomingMessage.checkSignerMatchesSender(
+                try xpcDecode(SecurityStatus.self, from: XCTUnwrap(statusData)), messageData: sent)
+            let cached = OutgoingMessage.sentCopyStatus(
+                of: Self.testMessage, shouldSign: sign, shouldEncrypt: true, signerKey: key)
+
+            guard case .encrypted(let real) = decoded, case .encrypted(let ours) = cached else {
+                return XCTFail("Expected .encrypted twice, got \(decoded) and \(cached)")
+            }
+            XCTAssertEqual(real.count, sign ? 1 : 0)
+            XCTAssertEqual(ours.map(\.email), real.map(\.email))
+            XCTAssertEqual(ours.map(\.trustLevel), real.map(\.trustLevel))
+            XCTAssertEqual(ours.map(\.emails), real.map(\.emails))
+            XCTAssertEqual(ours.map(\.addressValidity), real.map(\.addressValidity))
+        }
+    }
+
     // MARK: - Recipient keys that must not be encrypted to
 
     /// Encrypting to the test key, as a visible and as a hidden recipient,
