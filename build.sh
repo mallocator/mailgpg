@@ -5,7 +5,6 @@ set -euo pipefail
 
 TEAM_ID="3HKD37M482"
 LAUNCH_LABEL="net.pyxzl.mailgpg"
-BUNDLE_ID="net.pyxzl.MailGPG"
 APP_PATH="/Applications/MailGPG.app"
 DERIVED="$(mktemp -d)"
 trap 'rm -rf "$DERIVED"' EXIT
@@ -130,9 +129,16 @@ fi
 say "Installing to $APP_PATH"
 launchctl bootout "gui/$UID/$LAUNCH_LABEL" 2>/dev/null || true
 # A status window from an earlier run would otherwise take the `open` below
-# and keep showing that run's result.
-osascript -e "if application id \"$BUNDLE_ID\" is running then tell application id \"$BUNDLE_ID\" to quit" \
-  2>/dev/null || true
+# and keep showing that run's result. Matched by path: asking the app to quit by
+# bundle ID can reach the helper or a test run's copy instead.
+pkill -f "^$APP_PATH/Contents/MacOS/" || true
+# `open` fails with error -600 while the old app or helper is still exiting.
+for _ in {1..50}; do
+  OLD_APPS=$(lsappinfo find bundlepath="$APP_PATH")
+  [ -z "$OLD_APPS" ] && break
+  sleep 0.2
+done
+[ -z "$OLD_APPS" ] || echo "The old app is still running after 10 s, replacing it anyway: $OLD_APPS"
 rm -rf "$APP_PATH"
 cp -R "$BUILT" "$APP_PATH"
 
@@ -140,7 +146,10 @@ cp -R "$BUILT" "$APP_PATH"
 # shows whether that worked; launchd then starts the helper. It also removes
 # the ~/Library/LaunchAgents plist older builds wrote.
 say "Registering the helper"
-open "$APP_PATH"
+open "$APP_PATH" || {
+  echo "MailGPG did not open. Open $APP_PATH by hand: signing and decrypting fail in Mail until then."
+  exit 1
+}
 sleep 3
 launchctl print "gui/$UID/$LAUNCH_LABEL" | grep -E "state|pid" \
   || echo "Helper not running yet: see the MailGPG window."
