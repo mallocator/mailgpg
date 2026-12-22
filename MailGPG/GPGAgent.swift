@@ -113,15 +113,16 @@ struct GPGAgent {
     }
 
     /// Read `gpg-agent.conf` and classify the current pinentry setup.
-    static func checkPinentry() -> PinentryStatus {
-        let content = (try? String(contentsOf: agentConfURL, encoding: .utf8)) ?? ""
+    static func checkPinentry(conf: URL = agentConfURL,
+                              available: String? = availableMacPinentry) -> PinentryStatus {
+        let content = (try? Data(contentsOf: conf)) ?? Data()
 
         // Take the LAST pinentry-program line, not the first: gpg-agent honours
         // the final occurrence of an option, so reporting on the first would
         // call a config healthy while the agent used a different, broken entry.
         var configured: String?
-        for line in content.components(separatedBy: "\n") {
-            let t = line.trimmingCharacters(in: .whitespaces)
+        for line in confLines(content) {
+            let t = confText(line)
             guard !t.hasPrefix("#"), t.hasPrefix("pinentry-program") else { continue }
             configured = String(t.dropFirst("pinentry-program".count))
                 .trimmingCharacters(in: .whitespaces)
@@ -132,45 +133,92 @@ struct GPGAgent {
             if isMac && FileManager.default.isExecutableFile(atPath: path) {
                 return .ok(path: path)
             }
-            return .nonMac(configured: path, fix: availableMacPinentry)
+            return .nonMac(configured: path, fix: available)
         }
 
         // No pinentry-program line at all.
-        if let available = availableMacPinentry { return .fixable(path: available) }
+        if let available { return .fixable(path: available) }
         return .notInstalled
     }
 
     /// Write `pinentry-program <path>` to `gpg-agent.conf` and restart the agent.
     static func configurePinentry(path: String) throws {
+        try writePinentry(path: path, to: agentConfURL)
+        try restart()
+    }
+
+    /// Make `pinentry-program <path>` the only active one in `conf` and keep every
+    /// other line byte for byte. Throws and leaves a config it can't read or write
+    /// as it was.
+    static func writePinentry(path: String, to conf: URL) throws {
         guard !path.contains("\n"), !path.contains("\r"), path.hasPrefix("/") else {
             throw GPGXPCError.make(.encodingFailed, message: "Invalid pinentry path")
         }
 
-        // Read existing config (or start fresh).
-        var lines = (try? String(contentsOf: agentConfURL, encoding: .utf8))?
-            .components(separatedBy: "\n") ?? []
-
-        // Remove any existing active pinentry-program line. Commented-out
-        // lines are left alone — they start with '#', so they do not match, and
-        // they are the user's own notes rather than live configuration.
-        lines = lines.filter {
-            !$0.trimmingCharacters(in: .whitespaces)
-                .lowercased().hasPrefix("pinentry-program")
+        // Only a missing file counts as empty; any other failure must not lead
+        // to writing over a config we haven't seen.
+        let existing: Data?
+        do {
+            existing = try Data(contentsOf: conf)
+        } catch CocoaError.fileReadNoSuchFile {
+            existing = nil
         }
-        lines.append("pinentry-program \(path)")
 
-        // Ensure ~/.gnupg exists.
-        try FileManager.default.createDirectory(
-            at: agentConfURL.deletingLastPathComponent(),
-            withIntermediateDirectories: true)
+        // Commented-out lines start with '#', so they do not match: they are the
+        // user's own notes rather than live configuration.
+        var content = Data(confLines(existing ?? Data())
+            .filter { !confText($0).lowercased().hasPrefix("pinentry-program") }
+            .joined())
+        if let last = content.last, last != newline { content.append(newline) }
+        content.append(Data("pinentry-program \(path)\n".utf8))
 
-        try lines.joined(separator: "\n")
-            .write(to: agentConfURL, atomically: true, encoding: .utf8)
+        guard existing != nil else {
+            // gpg wants its folder private. An existing folder keeps its mode.
+            try FileManager.default.createDirectory(
+                at: conf.deletingLastPathComponent(),
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700])
+            // Not atomic: that would replace a symlink whose target is missing.
+            try content.write(to: conf)
+            return
+        }
 
-        try restart()
+        // An atomic write replaces the file, so aim it at a symlink's target, and
+        // check first that the file itself may be written.
+        guard let resolved = realpath(conf.path, nil) else {
+            throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: conf.path])
+        }
+        defer { free(resolved) }
+        let target = URL(fileURLWithPath: String(cString: resolved))
+        guard FileManager.default.isWritableFile(atPath: target.path) else {
+            throw CocoaError(.fileWriteNoPermission, userInfo: [NSFilePathErrorKey: target.path])
+        }
+        try content.write(to: target, options: .atomic)
     }
 
     // MARK: - Private helpers
+
+    private static let newline = UInt8(ascii: "\n")
+
+    /// The config's lines, each with its line ending, so joining them gives the
+    /// same bytes back.
+    private static func confLines(_ content: Data) -> [Data] {
+        var lines: [Data] = []
+        var rest = content[...]
+        while !rest.isEmpty {
+            let end = rest.firstIndex(of: newline).map { $0 + 1 } ?? rest.endIndex
+            lines.append(rest[..<end])
+            rest = rest[end...]
+        }
+        return lines
+    }
+
+    /// A config line as text for matching, without surrounding whitespace.
+    private static func confText(_ line: Data) -> String {
+        // Lenient: a comment may be in any encoding, and must not fail the file.
+        // swiftlint:disable:next optional_data_string_conversion
+        String(decoding: line, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     @discardableResult
     private static func run(_ executable: String, args: [String]) -> Bool {
