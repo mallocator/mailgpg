@@ -761,6 +761,42 @@ final class GPGCryptoTests: XCTestCase {
         XCTAssertFalse(signers[0].fingerprint.isEmpty)
     }
 
+    // MARK: - Recipient keys that must not be encrypted to
+
+    /// Encrypting to the test key, as a visible and as a hidden recipient,
+    /// must fail without output. `--trust-model always` skips the
+    /// trust check only: gpg itself refuses revoked and expired keys, so a key
+    /// that became unusable after the lookup still stops the send.
+    private func assertEncryptionRefused(line: UInt = #line) {
+        let fp = homedir.fingerprint
+        for (visible, hidden) in [([fp], []), ([], [fp])] {
+            let check: (Data?, Error?) -> Void = { data, error in
+                XCTAssertNil(data, line: line)
+                XCTAssertEqual((error as NSError?)?.code, GPGXPCError.gpgFailed.rawValue, line: line)
+                let message = error?.localizedDescription ?? ""
+                XCTAssertTrue(message.contains(fp), "refused for another reason: \(message)", line: line)
+            }
+            svc.encrypt(data: Self.testMessage, recipientFingerprints: visible,
+                        hiddenRecipientFingerprints: hidden, reply: check)
+        }
+    }
+
+    func testEncrypt_refusesARevokedRecipient() throws {
+        // gpg's own certificate, its armour line commented out with a colon.
+        let certPath = "\(homedir.path)/openpgp-revocs.d/\(homedir.fingerprint).rev"
+        let cert = try String(contentsOfFile: certPath, encoding: .utf8)
+            .replacingOccurrences(of: ":-----BEGIN", with: "-----BEGIN")
+        XCTAssertEqual(try homedir.run(["--batch", "--import"], input: Data(cert.utf8)).2, 0)
+        assertEncryptionRefused()
+    }
+
+    func testEncrypt_refusesAnExpiredRecipient() throws {
+        XCTAssertEqual(try homedir.run(
+            ["--batch", "--quick-set-expire", homedir.fingerprint, "seconds=1"]).2, 0)
+        Thread.sleep(forTimeInterval: 2)
+        assertEncryptionRefused()
+    }
+
     // MARK: - gpg exiting before it reads its input
 
     func testEncrypt_largeBodyToUnknownKeyFailsWithoutKillingTheProcess() {

@@ -69,7 +69,8 @@ struct KeyInfo: Codable, Identifiable, Equatable {
 
     /// Whether the key has a usable encryption subkey (`E` in the key's
     /// capabilities). A key whose encryption subkey expired or was revoked
-    /// still lists, but gpg refuses to encrypt to it.
+    /// still lists, but gpg refuses to encrypt to it. False too for a key
+    /// disabled in gpg, which `--trust-model always` would encrypt to.
     var canEncrypt: Bool = true
 
     /// Whether the user ID carrying `address` has been verified (full or ultimate validity).

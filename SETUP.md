@@ -268,7 +268,7 @@ Mac does not hold, and watch:
 log stream --predicate 'subsystem == "net.pyxzl.mailgpg"' --level debug | grep autocrypt
 ```
 
-You want `header prepared` on the way out and `imported key` on the way in. If
+You want `header prepared` on the way out and `imported a key` on the way in. If
 the outgoing header never appears, check the raw source of a sent message for an
 `Autocrypt:` line — a very long unfolded header is the most likely thing for
 Mail to mangle, and folding it is the first thing to try.

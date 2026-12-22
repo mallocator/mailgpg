@@ -58,12 +58,12 @@ final class MessageActionHandler: NSObject, MEMessageActionHandler, @unchecked S
 
         Task {
             do {
-                let imported = try await GPGService.shared.importAutocryptKey(parsed.keyData, addr: parsed.addr)
+                _ = try await GPGService.shared.importAutocryptKey(parsed.keyData, addr: parsed.addr)
                 // Advertising a key by Autocrypt is a statement that this
                 // correspondent handles PGP, which is what decides whether we
                 // offer signing and encryption when writing back.
                 GPGService.shared.recordPGPReceived(from: parsed.addr)
-                log.info("autocrypt: imported key \(imported.keyID, privacy: .public) for sender")
+                log.info("autocrypt: imported a key for the sender")
             } catch {
                 log.error("autocrypt: import failed")
             }

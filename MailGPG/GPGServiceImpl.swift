@@ -334,6 +334,7 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
             let (rawHeaders, body) = splitMessage(data)
             let innerMIME = buildInnerMIMEEntity(rawHeaders: rawHeaders, body: body)
             // --trust-model always: don't prompt about key trust during batch operations.
+            // gpg still refuses revoked and expired keys.
             // Each recipient gets a --recipient argument.
             var args = ["--encrypt", "--armor", "--batch", "--yes",
                         "--trust-model", "always"]

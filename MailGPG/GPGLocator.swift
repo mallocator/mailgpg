@@ -43,23 +43,16 @@ struct GPGLocator {
         process.environment = env
         
         let stdoutPipe = Pipe()
-        let stderrPipe = Pipe()
         process.standardOutput = stdoutPipe
-        process.standardError = stderrPipe
-        
+        process.standardError = FileHandle.nullDevice
+
         try process.run()
-        process.waitUntilExit()
-        
-        // Beide Pipes lesen
+        // Read before waiting: a full pipe would block gpg.
         let stdoutData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-        let stderrData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-        
+        process.waitUntilExit()
+
         let stdout = String(data: stdoutData, encoding: .utf8) ?? ""
-        let stderr = String(data: stderrData, encoding: .utf8) ?? ""
-        
-        // Ersten nicht-leeren String aus beiden nehmen
-        let output = stdout.isEmpty ? stderr : stdout
-        guard let firstLine = output.components(separatedBy: "\n").first(where: { !$0.isEmpty }) else {
+        guard let firstLine = stdout.components(separatedBy: "\n").first(where: { !$0.isEmpty }) else {
             throw GPGLocatorError.notFound
         }
         return firstLine

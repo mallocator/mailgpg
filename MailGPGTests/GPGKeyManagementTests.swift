@@ -480,6 +480,15 @@ final class GPGKeyManagementTests: XCTestCase {
         XCTAssertNotNil(svc.usableKey(for: homedir.email, in: try localListing(homedir.email), forEncryption: true))
     }
 
+    func testUsableKey_forEncryptionSkipsDisabledKey() throws {
+        // `--trust-model always` makes gpg encrypt to a key you disabled
+        // (`gpg --edit-key`, disable), so the lookup has to leave it out.
+        let (_, stderr, code) = try homedir.run(
+            ["--command-fd", "0", "--edit-key", homedir.fingerprint], input: Data("disable\nquit\n".utf8))
+        XCTAssertEqual(code, 0, "gpg disable failed: \(stderr)")
+        XCTAssertNil(svc.usableKey(for: homedir.email, in: try localListing(homedir.email), forEncryption: true))
+    }
+
     // MARK: - Pinned key among several for one address
 
     /// Two keys carrying alice@bank.example, in listing order; Alice's pinned

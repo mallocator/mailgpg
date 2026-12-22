@@ -36,7 +36,7 @@ extension GPGServiceImpl {
         var ownertrust  = ""   // field[8]: explicitly-set owner trust
         var expiry      = ""
         var created     = ""
-        var capabilities = ""  // field[11]: capitals are what the whole key can still do
+        var capabilities = ""  // field[11]: capitals are what the whole key can still do, `D` a disabled key
         var uids: [(name: String, email: String, revoked: Bool, validity: TrustLevel)] = []
         // Issuers of your own certifications on each user ID, by index in `uids`.
         var localSigners: [Int: Set<String>] = [:]
@@ -74,7 +74,7 @@ extension GPGServiceImpl {
                 // not keep working because the key as a whole is still valid.
                 emails:      live.map { $0.email.lowercased() }.filter { !$0.isEmpty },
                 addressValidity: addressValidity,
-                canEncrypt:  capabilities.contains("E"),
+                canEncrypt:  capabilities.contains("E") && !capabilities.contains("D"),
                 locallyVerified: Set(uids.indices
                     .filter { !uids[$0].revoked && !uids[$0].email.isEmpty && localSigners[$0]?.isEmpty == false }
                     .map { uids[$0].email.lowercased() })

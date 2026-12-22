@@ -180,7 +180,8 @@ on first use so a substituted key stops the send; a recipient's key must carry
 their exact address, where gpg's own lookup also returns
 `Mallory <notbob@example.com>` for bob@example.com; signatures whose key doesn't
 carry the From address are reported as invalid; revoked and expired signing
-keys say so instead of reading as "no signature"; BCC recipients are encrypted
+keys say so instead of reading as "no signature"; a key disabled in gpg is not
+used for a recipient; BCC recipients are encrypted
 to as hidden recipients rather than being disclosed to everyone.
 
 Correctness fixes: the decode cache is keyed on message content rather than on
