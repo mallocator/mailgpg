@@ -63,8 +63,11 @@ nonisolated enum IncomingMessage {
     }
 
     /// Decode RFC 2047 encoded words (e.g. `=?UTF-8?Q?verschl=C3=BCsselter?=`) in a header value.
+    /// White space between two of them only separates them (RFC 2047 6.2).
     static func decodeMIMEWords(_ value: String) -> String {
         let pattern = #"=\?([^?]+)\?([BbQq])\?([^?]*)\?="#
+        let value = value.replacingOccurrences(of: "(\(pattern))\\s+(?=\(pattern))", with: "$1",
+                                               options: .regularExpression)
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return value }
         var result = value
         for match in regex.matches(in: value, range: NSRange(value.startIndex..., in: value)).reversed() {
@@ -75,9 +78,6 @@ nonisolated enum IncomingMessage {
             let charset  = String(value[charsetRange])
             let encoding = String(value[encRange]).uppercased()
             let text     = String(value[textRange])
-            let strEnc   = String.Encoding(rawValue:
-                CFStringConvertEncodingToNSStringEncoding(
-                    CFStringConvertIANACharSetNameToEncoding(charset as CFString)))
             var data: Data?
             if encoding == "B" {
                 data = Data(base64Encoded: text, options: .ignoreUnknownCharacters)
@@ -94,12 +94,27 @@ nonisolated enum IncomingMessage {
                 }
                 data = Data(bytes)
             }
-            if let data, let decoded = String(data: data, encoding: strEnc),
-               let wordRange = result.range(of: String(value[fullRange])) {
-                result.replaceSubrange(wordRange, with: decoded)
+            if let data, let wordRange = result.range(of: String(value[fullRange])) {
+                result.replaceSubrange(wordRange, with: decode(data, charset: charset))
             }
         }
         return result
+    }
+
+    /// Header text in the charset its sender named. A charset that is unknown
+    /// or does not fit reads as UTF-8 with replacement characters.
+    static func decode(_ data: Data, charset: String) -> String {
+        // "utf-8*en" names a language too (RFC 2231 5).
+        let name = charset.prefix { $0 != "*" }
+        let encoding = CFStringConvertIANACharSetNameToEncoding(String(name) as CFString)
+        if encoding != kCFStringEncodingInvalidId,
+           let text = String(data: data, encoding: String.Encoding(
+               rawValue: CFStringConvertEncodingToNSStringEncoding(encoding))) {
+            return text
+        }
+        // The strict decode failed: most of the text is better than none.
+        // swiftlint:disable:next optional_data_string_conversion
+        return String(decoding: data, as: UTF8.self)
     }
 
     /// A valid signature proves someone held a private key. It does not prove

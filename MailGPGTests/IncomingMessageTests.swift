@@ -60,6 +60,16 @@ final class IncomingMessageTests: XCTestCase {
         XCTAssertEqual(IncomingMessage.decodeMIMEWords("=?UTF-8?B?w5xsaQ==?= <ueli@example.com>"), "Üli <ueli@example.com>")
     }
 
+    /// White space between two encoded words is not part of the text (RFC 2047 6.2).
+    func testDecodeMIMEWordsJoinsAdjacentWords() {
+        XCTAssertEqual(IncomingMessage.decodeMIMEWords("Re: =?UTF-8?Q?B=C3=BC?= =?UTF-8?Q?ro?= =?UTF-8?B?IQ==?= now"),
+                       "Re: Büro! now")
+    }
+
+    func testDecodeMIMEWordsShowsUndecodableBytesAsReplacementCharacters() {
+        XCTAssertEqual(IncomingMessage.decodeMIMEWords("=?UTF-8?Q?B=FCro?="), "B\u{FFFD}ro")
+    }
+
     func testDecodeMIMEWordsLeavesPlainTextAlone() {
         XCTAssertEqual(IncomingMessage.decodeMIMEWords("Plain subject"), "Plain subject")
     }

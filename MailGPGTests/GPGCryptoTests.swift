@@ -237,9 +237,14 @@ final class GPGCryptoTests: XCTestCase {
     /// `nested` puts the text part in a multipart/alternative next to an
     /// HTML part, the way Mail and most clients send it. `sender` encrypts
     /// and signs both to the reader's key (default: the reader's own key).
+    /// `nameHeaders` are the attachment's Content-Type and Content-Disposition.
     private func inlineMessageWithAttachment(signed: Bool, attachment: Data, leadingParts: String = "",
                                              extraParts: String = "", nested: Bool = false,
-                                             sender: TempGPGHomedir? = nil) throws -> Data {
+                                             sender: TempGPGHomedir? = nil,
+                                             nameHeaders: String = """
+                                                 Content-Type: application/octet-stream; name="report.pdf.pgp"
+                                                 Content-Disposition: attachment; filename="report.pdf.pgp"
+                                                 """) throws -> Data {
         let sender = sender ?? homedir!
         var args = ["--trust-model", "always", "--encrypt", "--recipient", homedir.fingerprint]
         if signed { args += ["--sign", "--local-user", sender.fingerprint] }
@@ -275,8 +280,7 @@ final class GPGCryptoTests: XCTestCase {
             \(leadingParts)--MIXED
             \(text)
             --MIXED
-            Content-Type: application/octet-stream; name="report.pdf.pgp"
-            Content-Disposition: attachment; filename="report.pdf.pgp"
+            \(nameHeaders)
             Content-Transfer-Encoding: base64
 
             \(binary.base64EncodedString(options: .lineLength76Characters))
@@ -315,6 +319,131 @@ final class GPGCryptoTests: XCTestCase {
         XCTAssertTrue(str.contains("filename=\"report.pdf\""), "plain=\(str)")
         XCTAssertTrue(str.contains(pdf.base64EncodedString()), "the attachment must be decrypted: \(str)")
         XCTAssertFalse(str.contains("report.pdf.pgp"), "plain=\(str)")
+    }
+
+    /// Decrypts a message whose attachment has `disposition` as its only name
+    /// and returns the headers of the attachment part in the result.
+    private func decryptedAttachmentHeaders(disposition: String) throws -> String {
+        let pdf = Data("%PDF-1.4 report bytes \u{00}\u{01}\u{02}".utf8)
+        let (plain, status) = try decrypt(inlineMessageWithAttachment(
+            signed: true, attachment: pdf,
+            nameHeaders: "Content-Type: application/octet-stream\nContent-Disposition: \(disposition)"))
+        guard case .encrypted(let signers) = status, signers.count == 1 else {
+            XCTFail("Expected encrypted and signed, got \(status)")
+            return ""
+        }
+        let str = try XCTUnwrap(String(data: plain, encoding: .utf8))
+        XCTAssertTrue(str.contains("Inline secret body"), "plain=\(str)")
+        let parts = try mixedParts(of: plain)
+        XCTAssertEqual(parts.count, 2, "the attachment must be kept: \(str)")
+        let (headers, body) = svc.splitMessage(try XCTUnwrap(parts.last))
+        XCTAssertEqual(Data(base64Encoded: body, options: .ignoreUnknownCharacters), pdf)
+        return headers
+    }
+
+    private func mixedParts(of message: Data) throws -> [Data] {
+        let contentType = try XCTUnwrap(RawMessage.contentType(of: message))
+        let boundary = try XCTUnwrap(RawMessage.parameter("boundary", in: contentType), "no parts: \(contentType)")
+        return RawMessage.bodyParts(of: svc.splitMessage(message).body, boundary: boundary)
+    }
+
+    /// Only a plain ASCII `filename=` was recognised as `*.pgp`: an attachment
+    /// with an encoded name was missing from the decrypted mail.
+    func testDecryptInlinePGP_keepsAnAttachmentWithAnEncodedName() throws {
+        let names = [
+            "RFC 2231": "attachment; filename*=utf-8''B%C3%BCro.pdf.pgp",
+            "RFC 2231, Latin-1": "attachment; filename*=iso-8859-1'de'B%FCro.pdf.pgp",
+            "RFC 2231 wins over filename=": "attachment; filename=\"B_ro.pdf.pgp\"; filename*=utf-8''B%C3%BCro.pdf.pgp",
+            "continuations, split inside the ü":
+                "attachment;\n filename*0*=utf-8''B%C3;\n filename*1*=%BCro;\n filename*2=\".pdf.pgp\"",
+            "RFC 2047 Q": "attachment; filename=\"=?UTF-8?Q?B=C3=BCro.pdf.pgp?=\"",
+            "RFC 2047 B": "attachment; filename=\"=?UTF-8?B?QsO8cm8ucGRmLnBncA==?=\"",
+            "RFC 2047, two words": "attachment; filename=\"=?UTF-8?Q?B=C3=BCro?=\n =?UTF-8?Q?.pdf.pgp?=\"",
+        ]
+        for (form, disposition) in names {
+            let headers = try decryptedAttachmentHeaders(disposition: disposition)
+            XCTAssertTrue(headers.contains("Content-Type: application/pdf; name*=utf-8''B%C3%BCro.pdf"),
+                          "\(form): \(headers)")
+            XCTAssertTrue(headers.contains("Content-Disposition: attachment; filename*=utf-8''B%C3%BCro.pdf"),
+                          "\(form): \(headers)")
+            XCTAssertFalse(headers.contains(".pgp"), "\(form): \(headers)")
+        }
+    }
+
+    /// A name whose charset is unknown or wrong still ends in `.pgp`.
+    func testDecryptInlinePGP_keepsAnAttachmentWithAnUndecodableName() throws {
+        for disposition in ["attachment; filename*=x-unknown''B%FCro.pdf.pgp",
+                            "attachment; filename=\"=?UTF-8?Q?B=FCro.pdf.pgp?=\""] {
+            let headers = try decryptedAttachmentHeaders(disposition: disposition)
+            XCTAssertTrue(headers.contains("filename*=utf-8''B%EF%BF%BDro.pdf"), headers)
+        }
+    }
+
+    /// An ASCII name stays in the plain form, a quoted ";" included.
+    func testDecryptInlinePGP_asciiAttachmentNameStaysPlain() throws {
+        let headers = try decryptedAttachmentHeaders(disposition: "attachment; filename=\"a;b c.pdf.pgp\"")
+        XCTAssertTrue(headers.contains("filename=\"a;b c.pdf\""), headers)
+    }
+
+    /// The name comes from the sender. Decoded, it can hold line breaks and
+    /// quotes, also a quote that a combining accent hides from a comparison of
+    /// whole characters.
+    func testDecryptInlinePGP_decodedNameCannotInjectAHeaderOrParameter() throws {
+        for disposition in [
+            "attachment; filename*=utf-8''a%22%3B%20x-evil=1%0D%0AX-Evil:%201%0AX-Evil:%202%0DX-Evil:%203.pdf.pgp",
+            "attachment; filename*=utf-8''%C3%BC%22%3B%20x-evil=1%0D%0AX-Evil:%201%0AX-Evil:%202.pdf.pgp",
+            "attachment; filename*=utf-8''a%22%CC%81%3B%20x-evil=1.pdf.pgp",
+            "attachment; filename=\"=?UTF-8?Q?a=22=3B_x-evil=3D1=0AX-Evil:_1=0D=0AX-Evil:_2.pdf.pgp?=\"",
+        ] {
+            let headers = try decryptedAttachmentHeaders(disposition: disposition)
+            let lines = headers.split(whereSeparator: \.isNewline)
+            XCTAssertEqual(lines.map { $0.prefix(while: { $0 != ":" }) },
+                           ["Content-Type", "Content-Disposition", "Content-Transfer-Encoding"], headers)
+            XCTAssertFalse(headers.unicodeScalars.contains { $0.value > 0x7E }, headers)
+            // Outside the quoted name there is one ";", the one before it.
+            for line in lines.prefix(2) {
+                let pieces = line.split(separator: "\"", omittingEmptySubsequences: false)
+                XCTAssertTrue(pieces.count == 1 || pieces.count == 3, headers)
+                XCTAssertEqual(stride(from: 0, to: pieces.count, by: 2)
+                    .map { pieces[$0].filter { $0 == ";" }.count }.reduce(0, +), 1, headers)
+            }
+        }
+    }
+
+    /// A Latin-1 byte before the first part, beside the armour, or in the
+    /// message headers dropped every attachment.
+    func testDecryptInlinePGP_nonUTF8ByteOutsideTheBlock_keepsTheAttachment() throws {
+        let pdf = Data("%PDF-1.4 report bytes \u{00}\u{01}\u{02}".utf8)
+        let message = try inlineMessageWithAttachment(signed: true, attachment: pdf)
+        for (place, anchor) in [("preamble", "--MIXED\n"), ("text part", "-----BEGIN PGP MESSAGE-----"),
+                                ("header", "Subject: ")] {
+            var latin1 = message
+            let start = try XCTUnwrap(latin1.range(of: Data(anchor.utf8))).lowerBound
+            let line = Data([0x66, 0xFC, 0x72]) // "für"
+            latin1.insert(contentsOf: place == "header" ? Data("X-Note: ".utf8) + line + [0x0A] : line + [0x0A],
+                          at: start)
+
+            let (plain, status) = try decrypt(latin1)
+            guard case .encrypted(let signers) = status, signers.count == 1 else {
+                return XCTFail("\(place): expected encrypted and signed, got \(status)")
+            }
+            let str = try XCTUnwrap(String(data: plain, encoding: .utf8))
+            XCTAssertTrue(str.contains("Inline secret body"), "\(place): \(str)")
+            XCTAssertTrue(str.contains("filename=\"report.pdf\""), "\(place): \(str)")
+            XCTAssertTrue(str.contains(pdf.base64EncodedString()), "\(place): \(str)")
+        }
+    }
+
+    /// An encoded name does not get an attachment past the signer rule.
+    func testDecryptInlinePGP_dropsAnUnsignedAttachmentWithAnEncodedName() throws {
+        let extra = try encryptedAttachmentPart("forged", content: "forged attachment", by: homedir, signed: false)
+            .replacingOccurrences(of: "filename=\"forged.pgp\"", with: "filename*=utf-8''f%C3%B6rged.pgp")
+        let (plain, _) = try decrypt(inlineMessageWithAttachment(
+            signed: true, attachment: Data("real".utf8), extraParts: extra))
+        let str = try XCTUnwrap(String(data: plain, encoding: .utf8))
+        XCTAssertTrue(str.contains("filename=\"report.pdf\""), "plain=\(str)")
+        XCTAssertFalse(str.contains("rged"), "plain=\(str)")
+        XCTAssertEqual(try mixedParts(of: plain).count, 2, "plain=\(str)")
     }
 
     /// Inside multipart/mixed > multipart/alternative, the inline text part was

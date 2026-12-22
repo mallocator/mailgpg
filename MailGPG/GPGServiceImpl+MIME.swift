@@ -370,25 +370,90 @@ extension GPGServiceImpl {
 
     // MARK: - Inline PGP helpers
 
-    /// Extract a named parameter value from a MIME header value string.
-    /// e.g. headerParameter("boundary", in: "multipart/alternative; boundary=\"ABC\"") → "ABC"
-    private func headerParameter(_ name: String, in headerValue: String) -> String? {
-        // Search case-insensitively in the original string rather than
-        // computing a range on a lowercased copy and indexing the original with
-        // it. Lowercasing is not guaranteed to preserve length in Unicode, so
-        // those indices are only accidentally valid — and when they are not,
-        // the result is a silently wrong boundary or charset.
-        guard let range = headerValue.range(of: name + "=", options: .caseInsensitive) else {
-            return nil
+    /// The parameters of a MIME header value by lowercased name, unquoted; the
+    /// first of two with the same name wins.
+    /// e.g. "multipart/alternative; boundary=\"ABC\"" → ["boundary": "ABC"]
+    private func headerParameters(in headerValue: String) -> [String: String] {
+        var pieces = [""]
+        var inQuotes = false, escaped = false
+        // Scalars, not Characters: a combining accent after a quote would hide it.
+        for scalar in headerValue.unicodeScalars {
+            if escaped {
+                escaped = false
+            } else if inQuotes, scalar == "\\" {
+                escaped = true
+                continue
+            } else if scalar == "\"" {
+                inQuotes.toggle()
+                continue
+            } else if !inQuotes, scalar == ";" {
+                pieces.append("")
+                continue
+            }
+            pieces[pieces.count - 1].unicodeScalars.append(scalar)
         }
-        let start = headerValue[range.upperBound...]
-        if start.hasPrefix("\"") {
-            let afterQuote = start.index(after: start.startIndex)
-            guard let endQuote = start[afterQuote...].firstIndex(of: "\"") else { return nil }
-            return String(start[afterQuote..<endQuote])
+        var parameters: [String: String] = [:]
+        for piece in pieces {
+            let pair = piece.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            // The last word: some senders leave out the ";" before a parameter.
+            guard pair.count == 2, let name = pair[0].split(whereSeparator: \.isWhitespace).last?.lowercased(),
+                  parameters[name] == nil else { continue }
+            parameters[name] = pair[1].trimmingCharacters(in: .whitespaces)
         }
-        let end = start.firstIndex(where: { ";,\r\n \t".contains($0) }) ?? start.endIndex
-        return String(start[..<end])
+        return parameters
+    }
+
+    /// A file name parameter, decoded. `name*=` and its continuations
+    /// (`name*0*=`, `name*1=`, RFC 2231) win over the plain `name=`, which old
+    /// clients get as a fallback; encoded words (RFC 2047) are not allowed in
+    /// a parameter, but common.
+    private func fileNameParameter(_ name: String, in headerValue: String) -> String? {
+        let parameters = headerParameters(in: headerValue)
+        var segments: [(text: String, isEncoded: Bool)] = []
+        if let text = parameters[name + "*"] {
+            segments = [(text, true)]
+        } else {
+            while true {
+                let key = "\(name)*\(segments.count)"
+                if let text = parameters[key + "*"] {
+                    segments.append((text, true))
+                } else if let text = parameters[key] {
+                    segments.append((text, false))
+                } else {
+                    break
+                }
+            }
+        }
+        guard let first = segments.first else { return parameters[name].map(IncomingMessage.decodeMIMEWords) }
+        guard first.isEncoded else { return IncomingMessage.decodeMIMEWords(segments.map(\.text).joined()) }
+
+        // charset'language'text, in the first segment only.
+        var charset = "utf-8"
+        let fields = first.text.split(separator: "'", maxSplits: 2, omittingEmptySubsequences: false)
+        if fields.count == 3 {
+            charset = String(fields[0])
+            segments[0].text = String(fields[2])
+        }
+        // Joined as bytes: a character can be split between two segments.
+        let bytes = segments.map { $0.isEncoded ? percentDecoded($0.text) : Data($0.text.utf8) }
+        return IncomingMessage.decode(Data(bytes.joined()), charset: charset)
+    }
+
+    /// The bytes of a percent-encoded text, in any charset; a "%" without two
+    /// hex digits stays.
+    private func percentDecoded(_ text: String) -> Data {
+        var out = Data()
+        var rest = Data(text.utf8)[...]
+        while let byte = rest.popFirst() {
+            let digits = rest.prefix(2).compactMap { Character(UnicodeScalar($0)).hexDigitValue }
+            if byte == UInt8(ascii: "%"), digits.count == 2 {
+                out.append(UInt8(digits[0] * 16 + digits[1]))
+                rest = rest.dropFirst(2)
+            } else {
+                out.append(byte)
+            }
+        }
+        return out
     }
 
     /// Decode a MIME part body according to its Content-Transfer-Encoding.
@@ -397,11 +462,10 @@ extension GPGServiceImpl {
         case "quoted-printable":
             return decodeQuotedPrintable(body)
         case "base64":
-            if let data = Data(base64Encoded: body, options: .ignoreUnknownCharacters),
-               let str = String(data: data, encoding: .utf8) {
-                return str
-            }
-            return body
+            guard let data = Data(base64Encoded: body, options: .ignoreUnknownCharacters) else { return body }
+            // Lenient, as in `textPlainParts`.
+            // swiftlint:disable:next optional_data_string_conversion
+            return String(decoding: data, as: UTF8.self)
         default:
             return body
         }
@@ -455,12 +519,11 @@ extension GPGServiceImpl {
     /// Looks at any depth of multipart (mixed > alternative is what most
     /// clients send) and takes the first text/plain part holding an inline PGP
     /// block, or else the first text/plain part.
-    private func findTextPlainBody(in message: String) -> (envelopeHeaders: String, contentType: String, decodedBody: String)? {
-        let data = message.data(using: .utf8) ?? Data()
-        let parts = textPlainParts(in: data)
+    private func findTextPlainBody(in message: Data) -> (envelopeHeaders: String, contentType: String, decodedBody: String)? {
+        let parts = textPlainParts(in: message)
         guard let part = parts.first(where: { inlinePGPRange(in: $0.decodedBody) != nil }) ?? parts.first
         else { return nil }
-        return (splitMessage(data).headers, part.contentType, part.decodedBody)
+        return (splitMessage(message).headers, part.contentType, part.decodedBody)
     }
 
     /// Every text/plain part of a MIME entity, depth first, with its
@@ -469,12 +532,15 @@ extension GPGServiceImpl {
         let (headers, bodyData) = splitMessage(entity)
         let ct = foldedHeaderValue("content-type", in: headers) ?? "text/plain; charset=utf-8"
         if RawMessage.mediaType(of: ct).hasPrefix("multipart/") {
-            guard let boundary = headerParameter("boundary", in: ct) else { return [] }
+            guard let boundary = headerParameters(in: ct)["boundary"] else { return [] }
             return RawMessage.bodyParts(of: bodyData, boundary: boundary).flatMap { textPlainParts(in: $0) }
         }
         guard ct.lowercased().hasPrefix("text/plain") else { return [] }
         let cte = foldedHeaderValue("content-transfer-encoding", in: headers)
-        let body = String(data: bodyData, encoding: .utf8) ?? ""
+        // Lenient: the armour is ASCII, and text in another charset beside it
+        // must not hide it.
+        // swiftlint:disable:next optional_data_string_conversion
+        let body = String(decoding: bodyData, as: UTF8.self)
         return [(ct, decodedTransferBody(body, encoding: cte))]
     }
 
@@ -494,7 +560,7 @@ extension GPGServiceImpl {
         let (headers, _) = splitMessage(data)
         if let ct = foldedHeaderValue("content-type", in: headers),
            ct.lowercased().contains("multipart/encrypted"),
-           let boundary = headerParameter("boundary", in: ct) {
+           let boundary = headerParameters(in: ct)["boundary"] {
             let delim = "--" + boundary
             let parts = str.components(separatedBy: delim)
             // parts: [preamble, version-part, encrypted-part, epilogue]
@@ -514,7 +580,7 @@ extension GPGServiceImpl {
 
         // ── inline PGP ──────────────────────────────────────────────────────
         // Try MIME-aware extraction first (decodes CTE, finds text/plain part)
-        if let (_, _, decodedBody) = findTextPlainBody(in: str),
+        if let (_, _, decodedBody) = findTextPlainBody(in: data),
            let range = inlinePGPRange(in: decodedBody) {
             return String(decodedBody[range]).data(using: .utf8) ?? data
         }
@@ -538,12 +604,12 @@ extension GPGServiceImpl {
         let (headers, bodyData) = splitMessage(message)
         let ct = foldedHeaderValue("content-type", in: headers) ?? "text/plain"
         if RawMessage.mediaType(of: ct).hasPrefix("multipart/") {
-            guard let boundary = headerParameter("boundary", in: ct) else { return [] }
+            guard let boundary = headerParameters(in: ct)["boundary"] else { return [] }
             return RawMessage.bodyParts(of: bodyData, boundary: boundary)
                 .flatMap { encryptedAttachments(in: $0, excluding: body) }
         }
         let disposition = foldedHeaderValue("content-disposition", in: headers) ?? ""
-        guard let name = headerParameter("filename", in: disposition) ?? headerParameter("name", in: ct),
+        guard let name = fileNameParameter("filename", in: disposition) ?? fileNameParameter("name", in: ct),
               let suffix = [".pgp", ".gpg", ".asc"].first(where: { name.lowercased().hasSuffix($0) })
         else { return [] }
         let payload = decodedTransferData(bodyData, encoding: foldedHeaderValue("content-transfer-encoding", in: headers))
@@ -555,14 +621,25 @@ extension GPGServiceImpl {
     }
 
     /// The part headers of a decrypted attachment. The name came from the
-    /// sender: quotes and line breaks in it would end the parameter or the
-    /// header.
+    /// sender: a quote or a line break in it would end the parameter or the
+    /// header, so those are left out, and anything but plain ASCII is
+    /// percent-encoded (RFC 2231).
     private func attachmentHeaders(_ filename: String, eol: String) -> String {
-        let name = String(filename.filter { !"\"\\\r\n".contains($0) })
+        // Scalars, not Characters: "\r\n" is one Character, and so is a quote
+        // with a combining accent.
+        let name = String(String.UnicodeScalarView(filename.unicodeScalars.filter {
+            $0 != "\"" && $0 != "\\" && $0.properties.generalCategory != .control
+        }))
         let type = UTType(filenameExtension: (name as NSString).pathExtension)?.preferredMIMEType
             ?? "application/octet-stream"
-        return "Content-Type: \(type); name=\"\(name)\"" + eol
-            + "Content-Disposition: attachment; filename=\"\(name)\"" + eol
+        var value = "=\"\(name)\""
+        // "=?" would be read as an encoded word.
+        if !name.utf8.allSatisfy({ $0 < 0x80 }) || name.contains("=?") {
+            let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+            value = "*=utf-8''" + (name.addingPercentEncoding(withAllowedCharacters: unreserved) ?? "attachment")
+        }
+        return "Content-Type: \(type); name\(value)" + eol
+            + "Content-Disposition: attachment; filename\(value)" + eol
             + "Content-Transfer-Encoding: base64"
     }
 
@@ -608,8 +685,7 @@ extension GPGServiceImpl {
         // with it, it took on the block's lock and signer: anyone could wrap a
         // ciphertext Alice once sent in their own words. It stays in the raw
         // source, and so does every part that was not encrypted on its own.
-        if let originalStr = String(data: original, encoding: .utf8),
-           let (envHeaders, partCT, decodedBody) = findTextPlainBody(in: originalStr),
+        if let (envHeaders, partCT, decodedBody) = findTextPlainBody(in: original),
            inlinePGPRange(in: decodedBody) != nil {
             log.info("decrypt: rebuilt inline PGP message as text/plain")
             let eol = lineEnding(in: envHeaders)
