@@ -156,7 +156,11 @@ What it finds:
 
 - **Revoked key:** the compose panel shows "key revoked" and an encrypted send
   stops. Ask the person for a new key. If a new key for the address turns up in
-  the lookup, the panel shows "key changed" instead.
+  the lookup, the panel shows "key changed" instead. keys.openpgp.org sends a
+  revoked key without its user IDs, and GnuPG drops such a key
+  ([T4393](https://dev.gnupg.org/T4393)), so the check imports the revocation
+  signature alone, which GnuPG takes only if it checks out against the key you
+  have.
 - **The mail domain publishes a different key:** the panel shows "key changed"
   and the send stops. Confirm the new fingerprint with the person, then mark
   the key verified in **Manage Keys** to accept it. To keep using the old key,
