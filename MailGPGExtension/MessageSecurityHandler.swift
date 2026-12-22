@@ -286,29 +286,34 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
                 if signerKey == nil {
                     log.error("encode: no secret key matches the From address")
                 }
-                // For encryption we only need *a* key of ours so the Sent copy
-                // stays decryptable — any of the user's own secret keys will do.
-                let ownKeyForSentCopy = signerKey ?? usable.first
+                if shouldSign && signerKey == nil {
+                    log.error("encode: no usable secret key found for sender")
+                    completionHandler(MEMessageEncodingResult(
+                        encodedMessage: nil,
+                        signingError: GPGXPCError.make(.keyNotFound, message: "No secret key found for \(senderEmail)"),
+                        encryptionError: nil))
+                    return
+                }
 
-                // When encrypting, include the sender's key so the sent copy is
+                // When encrypting, include a key of ours so the sent copy is
                 // decryptable. Without this, Mail's indexer calls decodedMessage on
                 // the sent message, decryption fails, and the error triggers a KVO
                 // re-entrancy crash in Mail.app.
                 var encryptFingerprints = recipients.visible
-                if shouldEncrypt, let sk = ownKeyForSentCopy {
-                    encryptFingerprints.append(sk.fingerprint)
-                    log.info("encode: added sender key to encryption recipients")
-                }
-
-                if shouldSign {
-                    guard let signerKey else {
-                        log.error("encode: no usable secret key found for sender")
+                if shouldEncrypt {
+                    guard let sentCopyKey = OutgoingMessage.sentCopyKey(
+                        for: senderEmail, in: usable, preferred: preferredFingerprint) else {
+                        log.error("encode: refusing to encrypt — no own key can encrypt")
                         completionHandler(MEMessageEncodingResult(
-                            encodedMessage: nil,
-                            signingError: GPGXPCError.make(.keyNotFound, message: "No secret key found for \(senderEmail)"),
-                            encryptionError: nil))
+                            encodedMessage: nil, signingError: nil,
+                            encryptionError: OutgoingMessage.noSentCopyKeyError()))
                         return
                     }
+                    encryptFingerprints.append(sentCopyKey.fingerprint)
+                    log.info("encode: added own key to encryption recipients")
+                }
+
+                if shouldSign, let signerKey {
                     log.info("encode: signing with selected sender key")
 
                     if shouldEncrypt {

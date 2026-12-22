@@ -150,6 +150,26 @@ nonisolated enum OutgoingMessage {
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
+    /// Which of the secret `keys` a mail from `sender` is also encrypted to, so
+    /// its Sent copy stays readable. nil when none of them can encrypt.
+    ///
+    /// gpg refuses the whole message when one recipient key cannot encrypt, so
+    /// a signing key without a usable encryption subkey is passed over: for
+    /// another key carrying the From address, chosen as `signingKey` does, else
+    /// for any other of the user's keys.
+    static func sentCopyKey(for sender: String, in keys: [KeyInfo], preferred: String?,
+                            at date: Date = Date()) -> KeyInfo? {
+        let encrypting = keys.filter { $0.isUsable(at: date) && $0.canEncrypt }
+        return signingKey(for: sender, in: encrypting, preferred: preferred, at: date) ?? encrypting.first
+    }
+
+    /// The error for an encrypted mail when `sentCopyKey` finds no key.
+    static func noSentCopyKeyError() -> NSError {
+        NSError(domain: "net.pyxzl.mailgpg", code: 8, userInfo: [NSLocalizedDescriptionKey:
+            "None of your own keys can encrypt, so you could not read the Sent copy of this message. "
+          + "Add an encryption subkey to your key or renew an expired one, or turn off encryption."])
+    }
+
     /// Which of the secret `keys` signs mail from `sender`.
     ///
     /// Only a usable key carrying the From address qualifies. Falling back to

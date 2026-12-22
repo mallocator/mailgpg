@@ -805,6 +805,40 @@ final class GPGCryptoTests: XCTestCase {
         }
     }
 
+    /// MGP-89: gpg refuses the whole message when one recipient key cannot
+    /// encrypt, so a sign-only signer key must not be the Sent copy's key.
+    func testSignEncrypt_signOnlySignerWithASecondOwnKey() throws {
+        let sender = "signer@example.com"
+        let (_, stderr, code) = try homedir.run(
+            ["--batch", "--pinentry-mode", "loopback", "--passphrase", "",
+             "--quick-gen-key", "Signer <\(sender)>", "ed25519", "sign", "never"])
+        XCTAssertEqual(code, 0, stderr)
+
+        var listed: Data?
+        svc.listSecretKeys { data, error in
+            XCTAssertNil(error)
+            listed = data
+        }
+        let keys = try xpcDecode([KeyInfo].self, from: XCTUnwrap(listed))
+        let signer = try XCTUnwrap(OutgoingMessage.signingKey(for: sender, in: keys, preferred: nil))
+        XCTAssertFalse(signer.canEncrypt)
+        let sentCopyKey = try XCTUnwrap(OutgoingMessage.sentCopyKey(for: sender, in: keys, preferred: nil))
+
+        var encrypted: Data?
+        svc.signAndEncrypt(data: Self.testMessage, signerKeyID: signer.fingerprint,
+                           recipientFingerprints: [sentCopyKey.fingerprint],
+                           hiddenRecipientFingerprints: []) { data, error in
+            XCTAssertNil(error, "Encrypt error: \(String(describing: error))")
+            encrypted = data
+        }
+        var plain: Data?
+        svc.decrypt(data: try XCTUnwrap(encrypted)) { data, _, error in
+            XCTAssertNil(error, "Decrypt error: \(String(describing: error))")
+            plain = data
+        }
+        XCTAssertNotNil(try XCTUnwrap(plain).range(of: Data("Hello, MailGPG!".utf8)))
+    }
+
     // MARK: - Recipient keys that must not be encrypted to
 
     /// Encrypting to the test key, as a visible and as a hidden recipient,

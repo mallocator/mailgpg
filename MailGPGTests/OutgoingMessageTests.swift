@@ -59,11 +59,12 @@ final class OutgoingMessageTests: XCTestCase {
 
     private func secretKey(_ fingerprint: String, emails: [String] = ["me@example.com"],
                            created: TimeInterval = 0, expires: TimeInterval? = nil,
-                           revoked: Bool = false) -> KeyInfo {
+                           revoked: Bool = false, canEncrypt: Bool = true) -> KeyInfo {
         KeyInfo(fingerprint: fingerprint, keyID: String(fingerprint.suffix(8)),
                 email: emails.first ?? "", name: "", trustLevel: .ultimate, validity: .ultimate,
                 hasSecretKey: true, expiresAt: expires.map { now.addingTimeInterval($0) },
-                createdAt: now.addingTimeInterval(created), isRevoked: revoked, emails: emails)
+                createdAt: now.addingTimeInterval(created), isRevoked: revoked, emails: emails,
+                canEncrypt: canEncrypt)
     }
 
     private func signer(_ keys: [KeyInfo], preferred: String? = nil) -> String? {
@@ -105,6 +106,46 @@ final class OutgoingMessageTests: XCTestCase {
         XCTAssertTrue(secretKey("K", expires: 1).isUsable(at: now))
         XCTAssertTrue(secretKey("K").isUsable(at: now))
         XCTAssertFalse(secretKey("K", revoked: true).isUsable(at: now))
+    }
+
+    // MARK: - Key for the Sent copy (MGP-89)
+
+    private func sentCopyKey(_ keys: [KeyInfo], preferred: String? = nil) -> String? {
+        OutgoingMessage.sentCopyKey(for: "me@example.com", in: keys, preferred: preferred, at: now)?.fingerprint
+    }
+
+    func testSentCopyUsesTheSignerWhenItCanEncrypt() {
+        let keys = [secretKey("OTHER", emails: ["work@example.com"], created: -1),
+                    secretKey("OLD", created: -100), secretKey("NEW", created: -10)]
+        XCTAssertEqual(sentCopyKey(keys), "NEW")
+        XCTAssertEqual(sentCopyKey(keys, preferred: "OLD"), "OLD")
+    }
+
+    func testSentCopySkipsASignOnlySignerForAnotherKeyOfTheAddress() {
+        let keys = [secretKey("OTHER", emails: ["work@example.com"], created: -1),
+                    secretKey("SIGNONLY", created: -10, canEncrypt: false),
+                    secretKey("MINE", created: -100)]
+        XCTAssertEqual(signer(keys, preferred: "SIGNONLY"), "SIGNONLY")
+        XCTAssertEqual(sentCopyKey(keys, preferred: "SIGNONLY"), "MINE")
+    }
+
+    func testSentCopyFallsBackToAnyOwnKeyThatCanEncrypt() {
+        let other = secretKey("OTHER", emails: ["work@example.com"])
+        XCTAssertEqual(sentCopyKey([secretKey("SIGNONLY", canEncrypt: false), other]), "OTHER")
+        XCTAssertEqual(sentCopyKey([secretKey("WORKSIGN", emails: ["work@example.com"], canEncrypt: false), other]),
+                       "OTHER")
+    }
+
+    func testNoSentCopyKeyWhenNoUsableKeyCanEncrypt() {
+        XCTAssertNil(sentCopyKey([secretKey("SIGNONLY", canEncrypt: false),
+                                  secretKey("REVOKED", revoked: true), secretKey("EXPIRED", expires: -1)]))
+        XCTAssertNil(sentCopyKey([]))
+    }
+
+    func testNoSentCopyKeyErrorNamesTheReason() {
+        let error = OutgoingMessage.noSentCopyKeyError()
+        XCTAssertEqual(error.code, 8)
+        XCTAssertTrue(error.localizedDescription.hasPrefix("None of your own keys can encrypt"))
     }
 
     // MARK: - Missing message data
