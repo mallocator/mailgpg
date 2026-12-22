@@ -144,6 +144,15 @@ launchctl print gui/$UID/net.pyxzl.mailgpg | grep -E 'state|pid'
 pluginkit -m -v -p com.apple.mail.plugin.MEExtension | grep -i mailgpg
 ```
 
+**Mail crashes when you open a compose window.** A bug in Mail 16.0 on macOS 27
+([upstream #17](https://github.com/mahaupt/mailgpg/issues/17)): Mail inserts an
+extension's button at its position in the default toolbar, even when you
+customized yours, and crashes when fewer than four other items (spaces count)
+are left. MailGPG can't prevent it. Turn MailGPG off in Mail → Settings →
+Extensions, open a compose window, choose View → Customize Toolbar and drag the
+default set back (or keep at least four items besides MailGPG), then turn
+MailGPG on again.
+
 **Signing or decryption does nothing.** Almost always pinentry. Check
 Diagnostics in the compose panel.
 
