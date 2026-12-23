@@ -286,10 +286,33 @@ extension GPGServiceImpl {
             let list = named.isEmpty ? "" : " It was encrypted for: \(named.joined(separator: ", "))."
             return "None of your secret keys can decrypt it.\(list)"
         }
-        if lines.contains(where: { $0.hasPrefix("[GNUPG:] FAILURE option-parser") }) {
-            return "GnuPG rejects its configuration. Check ~/.gnupg/gpg.conf."
+        return configurationFailure(status: status)
+            ?? "The encrypted data is damaged or incomplete. Ask the sender to send it again."
+    }
+
+    /// The reason when gpg stopped at its own options, before reading any
+    /// input: `option-parser` for a line it doesn't know, `option-postprocessing`
+    /// for a value it can't use.
+    private func configurationFailure(status: String) -> String? {
+        let stopped = status.components(separatedBy: "\n").contains {
+            $0.hasPrefix("[GNUPG:] FAILURE option-parser") || $0.hasPrefix("[GNUPG:] FAILURE option-postprocessing")
         }
-        return "The encrypted data is damaged or incomplete. Ask the sender to send it again."
+        return stopped ? "GnuPG rejects its configuration. Check ~/.gnupg/gpg.conf." : nil
+    }
+
+    /// Why `gpg --verify` ended without judging the signature, or nil when it
+    /// did. A fault in the signature or its data always leaves one of these
+    /// keywords, or `FAILURE gpg-exit`, which gpg writes when it ran to its end.
+    /// Without them gpg stopped early, e.g. at its options or its trust database.
+    func verificationFailure(status: String) -> String? {
+        let judged: Set = ["GOODSIG", "BADSIG", "EXPSIG", "EXPKEYSIG", "REVKEYSIG", "ERRSIG", "NO_PUBKEY",
+                           "NODATA", "UNEXPECTED"]
+        let isJudged = status.components(separatedBy: "\n").contains { line in
+            statusKeyword(of: line).map(judged.contains) == true || line.hasPrefix("[GNUPG:] FAILURE gpg-exit")
+        }
+        guard !isJudged else { return nil }
+        return configurationFailure(status: status)
+            ?? "GnuPG stopped before it checked the signature. Run \"gpg --list-keys\" in Terminal to see what is wrong."
     }
 
     /// Parse status lines from `gpg --verify`, read from the status file.

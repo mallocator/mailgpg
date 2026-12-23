@@ -33,15 +33,20 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
     /// domain itself.
     let mailDomainLookup: [String]
 
+    /// Finds the gpg binary. Tests pass one that finds none.
+    private let locateGPG: () throws -> String
+
     init(gnupgHome: String? = nil, protectSubject: Bool? = nil, pinnedKeys: [String: String]? = nil,
          keyservers: [String]? = nil, correspondents: CorrespondentStore = GPGServiceImpl.sharedCorrespondents,
-         mailDomainLookup: [String] = ["--auto-key-locate", "clear,nodefault,wkd"]) {
+         mailDomainLookup: [String] = ["--auto-key-locate", "clear,nodefault,wkd"],
+         locateGPG: @escaping () throws -> String = GPGLocator.locate) {
         self.gnupgHome = gnupgHome
         self.protectSubjectOverride = protectSubject
         self.pinnedKeysOverride = pinnedKeys
         self.keyserversOverride = keyservers
         self.correspondents = correspondents
         self.mailDomainLookup = mailDomainLookup
+        self.locateGPG = locateGPG
         super.init()
     }
 
@@ -104,7 +109,7 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
         // --no-tty: never attempt to open or read from a TTY.
         // Without this a background process with no terminal can hang waiting
         // for input that will never come.
-        try run(GPGLocator.locate(), args: ["--no-tty"] + args, input: input)
+        try run(locateGPG(), args: ["--no-tty"] + args, input: input)
     }
 
     /// Runs gpg, or the GnuPG tool at `path`, with its output captured as `gpg` describes.
@@ -441,8 +446,7 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
                 attachments: try decryptedAttachments(of: data, body: payload, bodyStatus: status))
             reply(reconstructed, try xpcEncode(enrichFromKeyring(status)), nil)
         } catch is GPGLocatorError {
-            reply(nil, nil, GPGXPCError.make(.gpgNotFound,
-                message: "GnuPG was not found. Install it with \"brew install gnupg\"."))
+            reply(nil, nil, Self.gpgNotFoundError())
         } catch {
             reply(nil, nil, error as NSError)
         }
@@ -492,6 +496,12 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
         return kept
     }
 
+    private static func gpgNotFoundError() -> NSError {
+        GPGXPCError.make(.gpgNotFound, message: "GnuPG was not found. Install it with \"brew install gnupg\".")
+    }
+
+    /// Replies with an error only when the signature could not be checked; one
+    /// gpg rejects is a status.
     func verify(data: Data, signature: Data,
                 reply: @escaping (Data?, Error?) -> Void) {
         _ = try? GPGAgent.ensureRunning()
@@ -513,8 +523,14 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
             let (_, _, statusText, _) = try gpgWithStatus(
                 ["--verify", "--batch", "--no-auto-key-retrieve", sigURL.path, "-"],
                 input: data)
+            if let reason = verificationFailure(status: statusText) {
+                log.error("verify: gpg stopped before checking the signature")
+                throw GPGXPCError.make(.gpgFailed, message: reason)
+            }
             let status = enrichFromKeyring(parseVerifyStatus(status: statusText))
             reply(try xpcEncode(status), nil)
+        } catch is GPGLocatorError {
+            reply(nil, Self.gpgNotFoundError())
         } catch {
             reply(nil, GPGXPCError.make(.gpgFailed, message: error.localizedDescription))
         }

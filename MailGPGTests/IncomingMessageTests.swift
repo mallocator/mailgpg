@@ -248,10 +248,10 @@ final class IncomingMessageTests: XCTestCase {
 
     func testDecryptionFailureReason_namesTheHelperOnlyWhenXPCFailed() {
         let interrupted = NSError(domain: NSCocoaErrorDomain, code: NSXPCConnectionInterrupted)
-        XCTAssertEqual(IncomingMessage.decryptionFailureReason(interrupted), GPGXPCError.hostAppNotRunningMessage)
-        XCTAssertEqual(IncomingMessage.decryptionFailureReason(GPGXPCError.make(.gpgFailed, message: "No key.")),
+        XCTAssertEqual(IncomingMessage.failureReason(interrupted), GPGXPCError.hostAppNotRunningMessage)
+        XCTAssertEqual(IncomingMessage.failureReason(GPGXPCError.make(.gpgFailed, message: "No key.")),
                        "No key.")
-        XCTAssertEqual(IncomingMessage.decryptionFailureReason(
+        XCTAssertEqual(IncomingMessage.failureReason(
             NSError(domain: "other", code: 1, userInfo: [NSLocalizedDescriptionKey: "Other."])), "Other.")
     }
 }

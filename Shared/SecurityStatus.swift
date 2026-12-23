@@ -49,6 +49,10 @@ enum SecurityStatus: Equatable, Codable {
     case signed(signers: [Signer])
     /// A signature was present but verification failed (e.g. tampered content).
     case signatureInvalid(reason: String)
+    /// A signature was present but could not be checked, which says nothing
+    /// about it: GnuPG is missing or broken, or the helper can't be reached.
+    /// Only the extension makes it, from the helper's error. Never cached.
+    case signatureUnchecked(reason: String)
     /// The message was encrypted but we could not decrypt it.
     case decryptionFailed(reason: String)
     /// Signed or encrypted with a key we don't have locally and couldn't fetch.
@@ -66,9 +70,11 @@ extension SecurityStatus {
     ///
     /// A failure in either layer is the message's status: a signature that
     /// does not verify, or an embedded one that does not, must not be hidden by
-    /// the layer that worked. Otherwise the signers of both layers count, once
+    /// the layer that worked, nor an invalid one by one that was not checked.
+    /// Otherwise the signers of both layers count, once
     /// each, and the message is encrypted when gpg decrypted it.
     static func nested(decryption: SecurityStatus, signature: SecurityStatus) -> SecurityStatus {
+        if case .signatureUnchecked = signature, case .signatureInvalid = decryption { return decryption }
         guard case .signed(let verified) = signature else { return signature }
         func joined(_ embedded: [Signer]) -> [Signer] {
             var seen = Set<String>()

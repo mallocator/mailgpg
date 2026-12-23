@@ -164,10 +164,11 @@ nonisolated enum IncomingMessage {
                   + "The signature does not authenticate the sender.")
     }
 
-    /// Why decryption failed, for the reader. The helper words what gpg
-    /// reported (`GPGServiceImpl.decryptionFailure`); an error from XPC itself
+    /// Why decryption or checking a signature failed, for the reader. The helper
+    /// words what gpg reported (`GPGServiceImpl.decryptionFailure` and
+    /// `verificationFailure`); an error from XPC itself
     /// means the helper could not be asked.
-    static func decryptionFailureReason(_ error: any Error) -> String {
+    static func failureReason(_ error: any Error) -> String {
         let error = error as NSError
         let isXPC = error.domain == NSCocoaErrorDomain
             && (NSXPCConnectionErrorMinimum...NSXPCConnectionErrorMaximum).contains(error.code)

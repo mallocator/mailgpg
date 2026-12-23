@@ -346,6 +346,23 @@ itself was not reproduced. Still open: a signed or encrypted message with a real
 attachment has both threads too. That is Mail's bug, and the extension could only
 avoid it by not reporting signatures and encryption at all.
 
+## A signature that could not be checked is not invalid
+
+**Signature Not Checked** (`MailGPG/GPGServiceImpl+Parsing.swift`,
+`MailGPGExtension/MessageSecurityHandler.swift`): signed mail read "Invalid
+Signature" when GnuPG was missing, rejected its `gpg.conf` or stopped before it
+judged the signature, and the result was cached. The details now say "Signature
+Not Checked" with the reason, also when the helper isn't running. The message
+shows as it is, or decrypted when the signature was inside encryption. This
+result is never cached: once GnuPG works, opening the message again checks it.
+Bad, expired and revoked signatures, unknown keys and damaged signature data
+are reported as before.
+
+To see it, add a line `no-such-option` to `~/.gnupg/gpg.conf`, open a signed
+message not opened since Mail started, then remove the line and open the message
+again. Not tried in Mail; the tests cover it with real gpg and a stand-in for
+the helper.
+
 ## The send path fails closed
 
 **Every recipient needs a key** (`Shared/OutgoingMessage.swift`) — `encode`

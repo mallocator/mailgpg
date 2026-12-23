@@ -52,10 +52,28 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
     /// Serializes access to `encodeCache`.
     private let cacheLock = NSLock()
 
-    private let drafts: DraftEncryption
+    /// What decoding a message asks of the helper app. Tests pass their own.
+    struct Helper: Sendable {
+        var decrypt: @Sendable (Data) async throws -> (plaintext: Data, status: SecurityStatus) = {
+            try await GPGService.shared.decrypt(data: $0)
+        }
+        var verify: @Sendable (Data, _ signature: Data) async throws -> SecurityStatus = {
+            try await GPGService.shared.verify(data: $0, signature: $1)
+        }
+    }
 
-    init(drafts: DraftEncryption = DraftEncryption()) {
+    /// Carries a message whose signature could not be checked past the decode
+    /// cache, which keeps no errors: opening the message again checks it again.
+    private struct Unchecked: Error, @unchecked Sendable {
+        let message: MEDecodedMessage?
+    }
+
+    private let drafts: DraftEncryption
+    private let helper: Helper
+
+    init(drafts: DraftEncryption = DraftEncryption(), helper: Helper = Helper()) {
         self.drafts = drafts
+        self.helper = helper
         super.init()
     }
 
@@ -520,10 +538,13 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
         // this thread waits, on the decode of the same content already running if
         // there is one. Mail's indexer often calls decodedMessage 10+ times for
         // the same message; once a result is cached, those return instantly.
+        let helper = helper
         do {
             return try decodeCache.decode(key: cacheKey) {
-                content.isEncrypted ? try await Self.decrypt(data) : await Self.verify(data)
+                try await Self.decode(data, isEncrypted: content.isEncrypted, helper: helper)
             }
+        } catch let unchecked as Unchecked {
+            return unchecked.message
         } catch is DecodeCache<MEDecodedMessage>.TimedOut {
             // Mail serializes decode requests, so a stuck operation (a wedged XPC
             // call, gpg waiting on a pinentry that cannot be shown) must not hold
@@ -534,8 +555,17 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
                 ? Self.undecrypted(data, reason: IncomingMessage.decryptionPendingReason) : nil
         } catch {
             Self.logNSError(error as NSError, prefix: "decodedMessage: decrypt error")
-            return Self.undecrypted(data, reason: IncomingMessage.decryptionFailureReason(error))
+            return Self.undecrypted(data, reason: IncomingMessage.failureReason(error))
         }
+    }
+
+    /// The message for Mail; throws `Unchecked` with it when its signature could not be checked.
+    private nonisolated static func decode(_ data: Data, isEncrypted: Bool,
+                                           helper: Helper) async throws -> MEDecodedMessage? {
+        let (message, status) = isEncrypted
+            ? try await decrypt(data, helper: helper) : await verify(data, helper: helper)
+        if case .signatureUnchecked = status { throw Unchecked(message: message) }
+        return message
     }
 
     /// An encrypted message that could not be decrypted: the reason in place
@@ -551,51 +581,49 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
     /// Signed: extract the signed data and detached signature, then call
     /// gpg --verify to check the signature. When the signed entity is itself
     /// multipart/encrypted, it is decrypted too.
-    private nonisolated static func verify(_ data: Data) async -> MEDecodedMessage? {
+    private nonisolated static func verify(_ data: Data, helper: Helper) async -> (MEDecodedMessage?, SecurityStatus) {
         guard let (signedData, signatureData) = RawMessage.signedParts(of: data) else {
             log.error("decodedMessage: could not extract signed parts from multipart/signed")
-            return nil
+            return (nil, .plain)
         }
         log.debug("decodedMessage: verifying signature (\(signedData.count) data bytes, \(signatureData.count) sig bytes)")
-        guard let rawStatus = await signatureStatus(signed: signedData, signature: signatureData) else { return nil }
+        let rawStatus = await signatureStatus(signed: signedData, signature: signatureData, helper: helper)
         log.debug("decodedMessage: verify completed")
 
         // Encrypted inside signed: the signature covers the ciphertext, and
         // the message is the plaintext. When decryption fails, the signed
         // message is shown as it is.
         if RawMessage.isMIMEEncrypted(signedData),
-           let (plaintext, decryptStatus) = try? await GPGService.shared.decrypt(
-               data: RawMessage.replacingBody(of: data, with: signedData)) {
+           let (plaintext, decryptStatus) = try? await helper.decrypt(
+               RawMessage.replacingBody(of: data, with: signedData)) {
             log.debug("decodedMessage: decrypted the encrypted entity inside the signature")
             let combined = SecurityStatus.nested(decryption: decryptStatus, signature: rawStatus)
-            return makeDecodedMessage(data: plaintext,
-                                      status: IncomingMessage.checkSignerMatchesSender(combined, messageData: data),
-                                      wasEncrypted: decryptStatus.isDecrypted,
-                                      banner: protectedSubjectBanner(outer: data, plaintext: plaintext))
+            let status = IncomingMessage.checkSignerMatchesSender(combined, messageData: data)
+            return (makeDecodedMessage(data: plaintext, status: status, wasEncrypted: decryptStatus.isDecrypted,
+                                       banner: protectedSubjectBanner(outer: data, plaintext: plaintext)), status)
         }
         let status = IncomingMessage.checkSignerMatchesSender(rawStatus, messageData: data)
-        return makeDecodedMessage(
+        return (makeDecodedMessage(
             data: IncomingMessage.displayedMessage(data, signedEntity: signedData, status: status),
-            status: status)
+            status: status), status)
     }
 
     /// gpg --verify of a detached signature. A signature gpg rejects is
-    /// `.signatureInvalid`; nil when the helper could not be asked.
-    private nonisolated static func signatureStatus(signed: Data, signature: Data) async -> SecurityStatus? {
+    /// `.signatureInvalid`; an error means it was not checked.
+    private nonisolated static func signatureStatus(signed: Data, signature: Data,
+                                                    helper: Helper) async -> SecurityStatus {
         do {
-            return try await GPGService.shared.verify(data: signed, signature: signature)
-        } catch let error as NSError {
-            logNSError(error, prefix: "decodedMessage: verify error")
-            switch GPGXPCError(nsError: error) {
-            case .gpgFailed: return .signatureInvalid(reason: error.localizedDescription)
-            default:         return nil
-            }
+            return try await helper.verify(signed, signature)
+        } catch {
+            logNSError(error as NSError, prefix: "decodedMessage: verify error")
+            return .signatureUnchecked(reason: IncomingMessage.failureReason(error))
         }
     }
 
     /// Encrypted (possibly also signed): decrypt.
-    private nonisolated static func decrypt(_ data: Data) async throws -> MEDecodedMessage? {
-        let (plaintext, decryptStatus) = try await GPGService.shared.decrypt(data: data)
+    private nonisolated static func decrypt(_ data: Data,
+                                            helper: Helper) async throws -> (MEDecodedMessage?, SecurityStatus) {
+        let (plaintext, decryptStatus) = try await helper.decrypt(data)
         log.debug("decodedMessage: decrypt succeeded")
         var rawStatus = decryptStatus
         var signedEntity: Data?
@@ -604,9 +632,9 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
         // sees. Without verifying it the message read "encrypted, no
         // signer" with a signature.asc attachment.
         if case .encrypted = decryptStatus,
-           let (signedData, signatureData) = RawMessage.signedParts(of: plaintext),
-           let signature = await signatureStatus(signed: signedData, signature: signatureData) {
-            log.debug("decodedMessage: verified the signed entity inside the encryption")
+           let (signedData, signatureData) = RawMessage.signedParts(of: plaintext) {
+            let signature = await signatureStatus(signed: signedData, signature: signatureData, helper: helper)
+            log.debug("decodedMessage: verify of the signed entity inside the encryption completed")
             rawStatus = .nested(decryption: decryptStatus, signature: signature)
             signedEntity = signedData
         }
@@ -621,11 +649,11 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
         // is somebody else's and keeps its status.
         if case .encrypted(let signers) = status, signers.isEmpty,
            DraftEncryption.isDraft(header: { headerValue($0, in: data) }) {
-            return DraftEncryption.decoded(plaintext)
+            return (DraftEncryption.decoded(plaintext), status)
         }
-        return makeDecodedMessage(data: displayed ?? plaintext, status: status,
-                                  wasEncrypted: decryptStatus.isDecrypted,
-                                  banner: protectedSubjectBanner(outer: data, plaintext: plaintext))
+        return (makeDecodedMessage(data: displayed ?? plaintext, status: status,
+                                   wasEncrypted: decryptStatus.isDecrypted,
+                                   banner: protectedSubjectBanner(outer: data, plaintext: plaintext)), status)
     }
 
     /// Protected subject (RFC 3156 / Memory Hole): when the outer subject is
@@ -665,7 +693,13 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
         let securityInfo = MEMessageSecurityInformation(
             signers: meSigners,
             isEncrypted: isEncrypted,
-            signingError: { if case .signatureInvalid(let r) = status { return NSError(domain: "MailGPG", code: 1, userInfo: [NSLocalizedDescriptionKey: r]) }; return nil }(),
+            signingError: {
+                switch status {
+                case .signatureInvalid(let r), .signatureUnchecked(let r):
+                    return NSError(domain: "MailGPG", code: 1, userInfo: [NSLocalizedDescriptionKey: r])
+                default: return nil
+                }
+            }(),
             encryptionError: { if case .decryptionFailed(let r) = status { return NSError(domain: "MailGPG", code: 2, userInfo: [NSLocalizedDescriptionKey: r]) }; return nil }()
         )
 
