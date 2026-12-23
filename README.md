@@ -236,6 +236,16 @@ MailGPG to decrypt when the extension was restarted while Mail was running, for
 example by an update. Close the draft without editing it, then quit and reopen
 Mail.
 
+**A mail with `-----BEGIN PGP SIGNED MESSAGE-----` in its text shows no signature
+status.** MailGPG never checks a signature written this way, so a forged one goes
+unnoticed too. To check it by hand, copy everything from that line through
+`-----END PGP SIGNATURE-----` and run this; `Good signature` must name the sender,
+and covers only the text inside the block:
+
+```bash
+pbpaste | gpg --verify
+```
+
 **"No secret key found for <address>."** Deliberate — the key that signs must
 carry the From address as a user ID, rather than the extension silently signing
 with whatever key came first. The compose panel says "Signing unavailable" and why
