@@ -83,10 +83,87 @@ nonisolated enum RawMessage {
             }
         }
         // Inline PGP (e.g. Mailvelope): the armour is in the body.
-        // The parts are only taken apart once the base64 marker is in there.
-        let isEncrypted = data.range(of: inlineMessageMarker) != nil
-            || (data.range(of: base64MessageMarker) != nil && hasBase64ArmorText(data))
+        let isEncrypted = inlineArmorSource(in: data) != nil
         return PGPContent(isEncrypted: isEncrypted, isSigned: data.range(of: inlineSignedMarker) != nil)
+    }
+
+    /// Where to look for the inline block a message is encrypted with: its own
+    /// part holding one, or the whole message when there is nothing else to
+    /// read. Nil when it has no block, or only in attachments and forwarded
+    /// messages: decrypting one of those would replace the sender's own text.
+    static func inlineArmorSource(in message: Data) -> Data? {
+        // The parts are only taken apart once a marker is in there.
+        let hasMarker = message.range(of: inlineMessageMarker) != nil
+        guard hasMarker || message.range(of: base64MessageMarker) != nil else { return nil }
+        let parts = ownParts(of: message)
+        let armored = parts.filter { $0.isArmored }
+        if let part = armored.first(where: { $0.mediaType == "text/plain" }) ?? armored.first { return part.entity }
+        guard parts.allSatisfy({ $0.isBlank }) else { return nil }
+        return hasMarker || hasBase64ArmorText(message) ? message : nil
+    }
+
+    /// A part Mail shows as the message itself, see `ownParts`.
+    private struct OwnPart {
+        let entity: Data
+        let mediaType: String
+        /// Whether the message is encrypted with a block in this part.
+        let isArmored: Bool
+        /// Whether decrypting another part would hide nothing readable here.
+        let isBlank: Bool
+    }
+
+    /// The parts within `nestingLimit` that are the message's own content: text
+    /// that is not an attachment, PGP/MIME inside another multipart (a mailing
+    /// list adds its footer that way), and forwarded messages, never armoured.
+    private static func ownParts(of entity: Data, depth: Int = 0) -> [OwnPart] {
+        guard depth < nestingLimit else { return [] }
+        let contentType = contentType(of: entity) ?? "text/plain"
+        let mediaType = mediaType(of: contentType)
+        if mediaType.hasPrefix("multipart/") {
+            guard let boundary = parameter("boundary", in: contentType), !boundary.isEmpty,
+                  let headersEnd = endOfHeaders(in: entity) else { return [] }
+            let parts = bodyParts(of: entity[headersEnd.upperBound...], boundary: boundary)
+            // Known by its version part: Exchange turns multipart/encrypted into
+            // multipart/mixed. Some clients label an .asc file with that type.
+            let isPGPMIME = parts.contains {
+                self.mediaType(of: self.contentType(of: $0) ?? "") == "application/pgp-encrypted"
+                    && $0.range(of: inlineMessageMarker) == nil
+            }
+            if isPGPMIME, entity.range(of: inlineMessageMarker) != nil {
+                return [OwnPart(entity: entity, mediaType: mediaType, isArmored: true, isBlank: false)]
+            }
+            return parts.flatMap { ownParts(of: $0, depth: depth + 1) }
+        }
+        if mediaType == "message/rfc822" {
+            return [OwnPart(entity: entity, mediaType: mediaType, isArmored: false, isBlank: false)]
+        }
+        guard mediaType.hasPrefix("text/"), !isAttachment(entity, contentType: contentType) else { return [] }
+        let isArmored = entity.range(of: inlineMessageMarker) != nil || hasBase64ArmorText(entity)
+        return [OwnPart(entity: entity, mediaType: mediaType, isArmored: isArmored, isBlank: isBlankText(entity))]
+    }
+
+    /// Whether a text part is a file: marked as an attachment, or named.
+    private static func isAttachment(_ entity: Data, contentType: String) -> Bool {
+        let disposition = headerValues("content-disposition", in: entity).first?.lowercased() ?? ""
+        return mediaType(of: disposition) == "attachment" || disposition.contains("filename")
+            || parameter("name", in: contentType) != nil
+    }
+
+    /// Whether a text part shows nothing, as clients add beside an attachment
+    /// sent without a word.
+    private static func isBlankText(_ entity: Data) -> Bool {
+        // A part without headers starts with the blank line; one without a
+        // blank line has no body.
+        let hasHeaders = entity.first != UInt8(ascii: "\n") && entity.first != UInt8(ascii: "\r")
+        var body = hasHeaders ? endOfHeaders(in: entity).map { Data(entity[$0.upperBound...]) } ?? Data() : entity
+        if headerValues("content-transfer-encoding", in: entity).first?.lowercased() == "base64" {
+            body = Data(base64Encoded: body, options: .ignoreUnknownCharacters) ?? body
+        }
+        // Lenient: text in another charset is text too.
+        // swiftlint:disable:next optional_data_string_conversion
+        return String(decoding: body, as: UTF8.self)
+            .replacingOccurrences(of: "<[^>]*>|&nbsp;", with: "", options: .regularExpression)
+            .allSatisfy(\.isWhitespace)
     }
 
     /// Whether a text/plain part within `nestingLimit` is base64-encoded armour,

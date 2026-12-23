@@ -520,9 +520,10 @@ extension GPGServiceImpl {
     /// Looks at every level of multipart up to `RawMessage.nestingLimit`
     /// (mixed > alternative is what most clients send) and takes the first
     /// text/plain part holding an inline PGP block, or else the first
-    /// text/plain part.
+    /// text/plain part. An attachment's block does not count beside the message's
+    /// own text: see `RawMessage.inlineArmorSource`.
     private func findTextPlainBody(in message: Data) -> (envelopeHeaders: String, contentType: String, decodedBody: String)? {
-        let parts = textPlainParts(in: message)
+        let parts = textPlainParts(in: RawMessage.inlineArmorSource(in: message) ?? message)
         guard let part = parts.first(where: { inlinePGPRange(in: $0.decodedBody) != nil }) ?? parts.first
         else { return nil }
         return (splitMessage(message).headers, part.contentType, part.decodedBody)
@@ -592,9 +593,12 @@ extension GPGServiceImpl {
             return String(decodedBody[range]).data(using: .utf8) ?? data
         }
 
-        // Fallback: raw search on the whole message
-        if let range = inlinePGPRange(in: str) {
-            return String(str[range]).data(using: .utf8) ?? data
+        // Fallback: raw search, e.g. for a block in an HTML part
+        // Lenient, as above.
+        // swiftlint:disable:next optional_data_string_conversion
+        let source = String(decoding: RawMessage.inlineArmorSource(in: data) ?? data, as: UTF8.self)
+        if let range = inlinePGPRange(in: source) {
+            return Data(source[range].utf8)
         }
 
         return data
