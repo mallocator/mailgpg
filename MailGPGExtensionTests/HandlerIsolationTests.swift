@@ -61,6 +61,32 @@ private final class FakeContext: MEComposeContext {
     override var shouldEncrypt: Bool { true }
 }
 
+/// A window with one recipient, whose key the handler looks up.
+private final class RecipientSession: MEComposeSession {
+    private static let id = UUID()
+
+    override var sessionID: UUID { Self.id }
+    override var mailMessage: MEMessage { makeFake(RecipientMessage.self) }
+    override var composeContext: MEComposeContext { makeFake(FakeContext.self) }
+}
+
+/// The same window before encryption is on, when only the local keys are listed.
+private final class PlainRecipientSession: MEComposeSession {
+    private static let id = UUID()
+
+    override var sessionID: UUID { Self.id }
+    override var mailMessage: MEMessage { makeFake(RecipientMessage.self) }
+    override var composeContext: MEComposeContext { makeFake(PlainContext.self) }
+}
+
+private final class RecipientMessage: MEMessage {
+    override var allRecipientAddresses: [MEEmailAddress] { [MEEmailAddress(rawString: "bob@mgp146.invalid")] }
+}
+
+private final class PlainContext: MEComposeContext {
+    override var shouldEncrypt: Bool { false }
+}
+
 /// A window with a sender, so a prepared Autocrypt header fits its From address.
 private final class AutocryptSession: MEComposeSession {
     private static let id = UUID()
@@ -158,6 +184,29 @@ final class HandlerIsolationTests: XCTestCase {
         let switched = handler.additionalHeaders(for: makeFake(PrivateSession.self))
         XCTAssertNil(switched["Autocrypt"])
         XCTAssertEqual(switched["X-MailGPG-SessionID"], [switchedSessionID.uuidString])
+    }
+
+    /// A broken gpg.conf showed as recipients without a key (MGP-146).
+    func testFailedLookupNamesTheReasonAndNotAMissingKey() async {
+        let reason = "GnuPG rejects its configuration."
+        let handler = ComposeSessionHandler()
+        handler.lookupKey = { _ in throw GPGXPCError.make(.gpgFailed, message: reason) }
+        handler.listPublicKeys = { throw GPGXPCError.make(.gpgFailed, message: reason) }
+        for session in [makeFake(RecipientSession.self), makeFake(PlainRecipientSession.self)] {
+            let state = ComposeStateStore.shared.register(session)
+            defer { ComposeStateStore.shared.remove(session.sessionID) }
+            _ = await handler.annotateAddressesForSession(session)
+            XCTAssertEqual(state.recipientKeyStatus, ["bob@mgp146.invalid": .lookupFailed(reason)])
+            XCTAssertEqual(state.encryptionProblem, reason)
+        }
+
+        handler.lookupKey = { _ in nil }
+        let session = makeFake(RecipientSession.self)
+        let state = ComposeStateStore.shared.register(session)
+        defer { ComposeStateStore.shared.remove(session.sessionID) }
+        _ = await handler.annotateAddressesForSession(session)
+        XCTAssertEqual(state.recipientKeyStatus, ["bob@mgp146.invalid": .notFound])
+        XCTAssertEqual(state.encryptionProblem, "Some recipients have no usable key.")
     }
 
     func testMessageSecurityHandlerAnswers() {

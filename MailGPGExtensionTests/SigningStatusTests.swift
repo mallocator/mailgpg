@@ -70,6 +70,10 @@ final class SigningStatusTests: XCTestCase {
             throw GPGXPCError.make(.gpgFailed)
         })
         XCTAssertEqual(failed, .unavailable("Your secret keys could not be read."))
+        let explained = await SigningStatus.load(sender: { sender }, secretKeys: {
+            throw GPGXPCError.make(.gpgFailed, message: "GnuPG rejects its configuration.")
+        })
+        XCTAssertEqual(explained, .unavailable("GnuPG rejects its configuration."))
     }
 
     // MARK: - The panel itself

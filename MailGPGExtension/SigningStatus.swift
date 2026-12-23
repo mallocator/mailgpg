@@ -30,7 +30,9 @@ enum SigningStatus: Equatable {
             let keys = try await secretKeys()
             return SigningStatus(sender: sender(), secretKeys: keys)
         } catch {
-            return .unavailable("Your secret keys could not be read.")
+            // A message from the helper says why; the system's own wording of an error doesn't.
+            let reason = (error as NSError).userInfo[NSLocalizedDescriptionKey] as? String
+            return .unavailable(reason ?? "Your secret keys could not be read.")
         }
     }
 }

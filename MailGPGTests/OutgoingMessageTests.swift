@@ -237,6 +237,10 @@ final class OutgoingMessageTests: XCTestCase {
         XCTAssertEqual(recipients(visible: ["a@x", "b@x", "c@x", "d@x"], status: withRevoked,
                                   fingerprints: fingerprints),
                        .failure(.keyRevoked(["d@x"])))
+        var withFailed = status
+        withFailed["e@x"] = .lookupFailed("Broken.")
+        XCTAssertEqual(recipients(visible: ["a@x", "b@x", "e@x"], status: withFailed),
+                       .failure(.lookupFailed(["e@x"], reason: "Broken.")))
         XCTAssertEqual(recipients(visible: ["a@x", "b@x"], status: status), .failure(.missingKeys(["b@x"])))
         XCTAssertEqual(recipients(visible: ["a@x"], status: status), .failure(.stillLoading(["a@x"])))
     }

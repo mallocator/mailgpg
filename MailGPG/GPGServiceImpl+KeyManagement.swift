@@ -66,22 +66,23 @@ extension GPGServiceImpl {
             // ── Step 1: local keyring by email ───────────────────────────
             // --with-sig-check shows, checked, the signatures that mark a key
             // you verified (`KeyInfo.locallyVerified`).
-            let (localOut, _, localCode) = try gpg(
+            let (localOut, localErr, localStatus, localCode) = try gpgWithStatus(
                 ["--list-keys", "--with-colons", "--fixed-list-mode", "--with-sig-check", "--", email])
-            if localCode == 0 {
-                let local = parseColonOutput(String(gpgOutput: localOut), wantSecretKeys: false,
-                                             ownKeyIDs: ownKeyIDs())
-                // The mail domain published this key instead of the pinned one
-                // (`updateCorrespondentKeys`). It wins over the pinned one, so
-                // the caller's pin check stops the send until you verify it.
-                let replacement = correspondents.replacementKey(for: email)
-                if let key = usableKey(for: email, in: local.filter { $0.fingerprint == replacement },
-                                       forEncryption: forEncryption), key.isUsable() {
-                    return key
-                }
-                if let key = usableKey(for: email, in: local, forEncryption: forEncryption, pinned: pinned) {
-                    return key
-                }
+            if localCode != 0, !searchedKeyring(status: localStatus) {
+                throw GPGXPCError.make(.gpgFailed, message: keyringFailure(status: localStatus, stderr: localErr))
+            }
+            let local = parseColonOutput(String(gpgOutput: localOut), wantSecretKeys: false,
+                                         ownKeyIDs: ownKeyIDs())
+            // The mail domain published this key instead of the pinned one
+            // (`updateCorrespondentKeys`). It wins over the pinned one, so
+            // the caller's pin check stops the send until you verify it.
+            let replacement = correspondents.replacementKey(for: email)
+            if let key = usableKey(for: email, in: local.filter { $0.fingerprint == replacement },
+                                   forEncryption: forEncryption), key.isUsable() {
+                return key
+            }
+            if let key = usableKey(for: email, in: local, forEncryption: forEncryption, pinned: pinned) {
+                return key
             }
 
             // ── Step 2: Web Key Directory, on its own ─────────────────────
@@ -197,12 +198,21 @@ extension GPGServiceImpl {
         return KeyInfo.preferring(pinned, for: wanted, in: unexpired.isEmpty ? carrying : unexpired)
     }
 
+    /// Every key gpg lists. It can list them and still exit with an error, such
+    /// as for a second keyring it can't open; without any, the error counts.
+    private func listKeys(_ command: [String], secret: Bool) throws -> [KeyInfo] {
+        let (out, stderr, status, code) = try gpgWithStatus(["--with-colons", "--fixed-list-mode"] + command)
+        let keys = parseColonOutput(String(gpgOutput: out), wantSecretKeys: secret,
+                                    ownKeyIDs: secret ? [] : ownKeyIDs())
+        guard code == 0 || !keys.isEmpty else {
+            throw GPGXPCError.make(.gpgFailed, message: keyringFailure(status: status, stderr: stderr))
+        }
+        return keys
+    }
+
     func listSecretKeys(reply: @escaping (Data?, Error?) -> Void) {
         do {
-            let (out, _, _) = try gpg(
-                ["--list-secret-keys", "--with-colons", "--fixed-list-mode"])
-            let keys = parseColonOutput(String(gpgOutput: out),
-                                        wantSecretKeys: true)
+            let keys = try listKeys(["--list-secret-keys"], secret: true)
             log.info("listSecretKeys: found \(keys.count) key(s)")
             reply(try xpcEncode(keys), nil)
         } catch {
@@ -213,10 +223,7 @@ extension GPGServiceImpl {
 
     func listPublicKeys(reply: @escaping (Data?, Error?) -> Void) {
         do {
-            let (out, _, _) = try gpg(
-                ["--list-keys", "--with-colons", "--fixed-list-mode", "--with-sig-check"])
-            let keys = parseColonOutput(String(gpgOutput: out),
-                                        wantSecretKeys: false, ownKeyIDs: ownKeyIDs())
+            let keys = try listKeys(["--list-keys", "--with-sig-check"], secret: false)
             log.info("listPublicKeys: found \(keys.count) key(s)")
             reply(try xpcEncode(keys), nil)
         } catch {

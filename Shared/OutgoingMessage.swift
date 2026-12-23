@@ -12,6 +12,8 @@ nonisolated enum RecipientKeyStatus: Equatable {
     /// The key last used for this address was revoked, and no other was found.
     case keyRevoked
     case loading
+    /// GnuPG or the helper failed, for this reason: whether there is a key is not known.
+    case lookupFailed(String)
 
     /// What the key found for `address` means for a send. Encryption runs with
     /// `--trust-model always`, so gpg encrypts to whatever key turns up for an
@@ -46,6 +48,8 @@ nonisolated enum OutgoingMessage {
         case noComposeState
         case keyChanged([String])
         case keyRevoked([String])
+        /// With the reason of the first.
+        case lookupFailed([String], reason: String)
         case missingKeys([String])
         /// The recipient annotation has not finished, or not yet run, for
         /// these addresses.
@@ -104,6 +108,10 @@ nonisolated enum OutgoingMessage {
         if !revoked.isEmpty { return .failure(.keyRevoked(revoked)) }
         let changed = all.filter { status[$0] == .keyChanged }
         if !changed.isEmpty { return .failure(.keyChanged(changed)) }
+        let failed = all.compactMap { email in
+            if case .lookupFailed(let reason) = status[email] { (email: email, reason: reason) } else { nil }
+        }
+        if let first = failed.first { return .failure(.lookupFailed(failed.map(\.email), reason: first.reason)) }
         let missing = all.filter {
             status[$0] == .notFound || (status[$0] == .found && fingerprints[$0] == nil)
         }

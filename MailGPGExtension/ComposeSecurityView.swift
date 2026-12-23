@@ -108,6 +108,14 @@ final class ComposeSessionState: ObservableObject, @unchecked Sendable {
         !recipientKeyStatus.isEmpty &&
         recipientKeyStatus.values.allSatisfy { $0 == .found }
     }
+
+    /// Why encryption is unavailable. A failed lookup comes first: it says nothing about the keys.
+    var encryptionProblem: String {
+        for (_, status) in recipientKeyStatus.sorted(by: { $0.key < $1.key }) {
+            if case .lookupFailed(let reason) = status { return reason }
+        }
+        return "Some recipients have no usable key."
+    }
 }
 
 // MARK: - View
@@ -170,7 +178,7 @@ struct ComposeSecurityView: View {
                         Text(state.canEncrypt ? "Encryption available" : "Encryption unavailable")
                             .font(.callout)
                         if !state.canEncrypt && !state.recipientKeyStatus.isEmpty {
-                            Text("Some recipients have no usable key.")
+                            Text(state.encryptionProblem)
                                 .font(.caption2)
                                 .foregroundStyle(.orange)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -404,6 +412,10 @@ private struct RecipientRow: View {
             Image(systemName: "key.slash")
                 .font(.caption)
                 .foregroundStyle(.orange)
+        case .lookupFailed:
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(.orange)
         case .loading:
             ProgressView()
                 .controlSize(.mini)
@@ -437,6 +449,10 @@ private struct RecipientRow: View {
             }
         case .notFound:
             Text("No key")
+                .font(.caption2)
+                .foregroundStyle(.orange)
+        case .lookupFailed:
+            Text("Lookup failed")
                 .font(.caption2)
                 .foregroundStyle(.orange)
         case .loading:

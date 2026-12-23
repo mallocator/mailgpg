@@ -21,6 +21,9 @@ nonisolated final class ComposeSessionHandler: NSObject, MEComposeSessionHandler
 
     /// Tests replace this, so they neither read nor write the user's setting.
     var isAutocryptEnabled: () -> Bool = { GPGService.shared.getAutocryptEnabled() }
+    /// Tests replace these two, so they don't ask the installed helper.
+    var lookupKey: @Sendable (String) async throws -> KeyInfo? = { try await GPGService.shared.lookupKey(email: $0) }
+    var listPublicKeys: @Sendable () async throws -> [KeyInfo] = { try await GPGService.shared.listPublicKeys() }
 
     // MARK: - Session lifecycle
 
@@ -100,14 +103,14 @@ nonisolated final class ComposeSessionHandler: NSObject, MEComposeSessionHandler
         } else {
             do {
                 localKeysByEmail = KeyInfo.keysByAddress(
-                    try await GPGService.shared.listPublicKeys()
+                    try await listPublicKeys()
                         .filter { $0.isUsable() },
                     pinned: GPGService.shared.pinnedFingerprint(for:)
                 )
             } catch {
                 for address in addresses {
                     let email = address.bareAddress
-                    keyStatus[email] = .notFound
+                    keyStatus[email] = .lookupFailed(error.localizedDescription)
                     annotations[address] = .warning(withLocalizedDescription: "Local key lookup failed")
                 }
 
@@ -121,7 +124,7 @@ nonisolated final class ComposeSessionHandler: NSObject, MEComposeSessionHandler
             let email = address.bareAddress
             do {
                 let key = shouldEncrypt
-                    ? try await GPGService.shared.lookupKey(email: email)
+                    ? try await lookupKey(email)
                     : localKeysByEmail[email]
 
                 // Trust on first use: remember the fingerprint per address and
@@ -150,7 +153,7 @@ nonisolated final class ComposeSessionHandler: NSObject, MEComposeSessionHandler
                     annotations[address] = .warning(withLocalizedDescription: message)
                 }
             } catch {
-                keyStatus[email] = .notFound
+                keyStatus[email] = .lookupFailed(error.localizedDescription)
                 let message = shouldEncrypt ? "Key lookup failed" : "Local key lookup failed"
                 annotations[address] = .warning(withLocalizedDescription: message)
             }

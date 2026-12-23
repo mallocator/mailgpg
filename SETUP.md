@@ -371,6 +371,18 @@ message not opened since Mail started, then remove the line and open the message
 again. Not tried in Mail; the tests cover it with real gpg and a stand-in for
 the helper.
 
+## A GnuPG that can't start is not an empty keyring
+
+**GnuPG's reason instead of "no key"** (`listKeys` and `resolveKey` in
+`MailGPG/GPGServiceImpl+KeyManagement.swift`): with a typo in `gpg.conf`, a
+damaged trust database or an unreadable keyring, the key lists came back empty,
+and every recipient seemed to have no key. The key lists, the compose panel and
+the send's error now show GnuPG's reason. A recipient reads "Lookup failed", and
+nothing is looked up online while the keyring can't be read. Keys that gpg does
+list are kept when it also reports an error, such as for a second keyring it
+can't open. Tested with real `gpg`, not tried in Mail; to see it, add a line
+`no-such-option` to `~/.gnupg/gpg.conf` and open a compose window.
+
 ## The send path fails closed
 
 **Every recipient needs a key** (`Shared/OutgoingMessage.swift`) — `encode`

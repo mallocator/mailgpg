@@ -458,6 +458,9 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
                 "The keys of these recipients were revoked:\n\(emails.joined(separator: ", "))\n\n"
               + "Their owner withdrew them, perhaps because they were lost or stolen. Ask for a "
               + "new key, or turn off encryption to send without it.")
+        case .lookupFailed(let emails, let reason):
+            return encodeError(code: 10,
+                "Could not look up the keys for:\n\(emails.joined(separator: ", "))\n\n\(reason)")
         case .missingKeys(let emails):
             return encodeError(code: 3,
                 "The following recipients don't have a public key:\n\(emails.joined(separator: ", "))\n\n"

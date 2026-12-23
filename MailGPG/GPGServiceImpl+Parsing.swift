@@ -339,6 +339,28 @@ extension GPGServiceImpl {
         return stopped ? "GnuPG rejects its configuration. Check ~/.gnupg/gpg.conf." : nil
     }
 
+    /// Whether a `--list-keys <address>` that failed did search the keyring, so
+    /// that there is no such key. gpg exits with 2 for that too, but then runs to
+    /// its end (`FAILURE gpg-exit`) and names no other error of the search.
+    func searchedKeyring(status: String) -> Bool {
+        let lines = status.components(separatedBy: "\n")
+        let searchFailed = lines.contains { line in
+            let fields = line.split(separator: " ")
+            guard statusKeyword(of: line) == "ERROR", fields.count > 3,
+                  ["keydb_search", "keylist.getkey"].contains(fields[2]) else { return false }
+            return UInt32(fields[3]).map { $0 & 0xFFFF } != 9 // GPG_ERR_NO_PUBKEY
+        }
+        return !searchFailed && lines.contains { $0.hasPrefix("[GNUPG:] FAILURE gpg-exit") }
+    }
+
+    /// Why gpg could not read the keyring, for the user. The end of `stderr`, in
+    /// the user's language, names the file or the option.
+    func keyringFailure(status: String, stderr: String) -> String {
+        let words = stderr.split(whereSeparator: \.isNewline).suffix(3).joined(separator: "\n")
+        return (configurationFailure(status: status) ?? "GnuPG could not read your keys.")
+            + (words.isEmpty ? "" : " It says: \(words)")
+    }
+
     /// Why `gpg --verify` ended without judging the signature, or nil when it
     /// did. A fault in the signature or its data always leaves one of these
     /// keywords, or `FAILURE gpg-exit`, which gpg writes when it ran to its end.
