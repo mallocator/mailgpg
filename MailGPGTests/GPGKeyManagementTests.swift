@@ -89,7 +89,7 @@ final class GPGKeyManagementTests: XCTestCase {
 
     private func importAutocrypt(_ keyData: Data, addr: String) -> (KeyInfo?, Error?) {
         wait { done in
-            svc.importAutocryptKey(keyData: keyData, addr: addr) { data, error in
+            svc.importAutocryptKey(keyData: keyData, addr: addr) { data, _, error in
                 done((data.flatMap { try? xpcDecode(KeyInfo.self, from: $0) }, error))
             }
         }
@@ -159,6 +159,28 @@ final class GPGKeyManagementTests: XCTestCase {
         let uids = try records("uid", [fp])
         XCTAssertEqual(uids.count, 1)
         XCTAssertTrue(uids.first?.contains(homedir.email) ?? false)
+    }
+
+    /// Every mail of a sender carries the key; only a new or updated one makes
+    /// Mail's messages worth checking again (MGP-128).
+    func testAutocryptImportTellsWhetherTheKeyringChanged() throws {
+        let fp = homedir.fingerprint
+        let (keyData, _, _) = try homedir.run(["--export", fp])
+        let expiry = try homedir.run(
+            ["--batch", "--pinentry-mode", "loopback", "--passphrase", "", "--quick-set-expire", fp, "1y"])
+        XCTAssertEqual(expiry.2, 0)
+        let (renewed, _, _) = try homedir.run(["--export", fp])
+        _ = try homedir.run(["--batch", "--yes", "--delete-secret-and-public-key", fp])
+
+        let changes = [keyData, keyData, renewed, renewed].map { data in
+            wait { done in
+                svc.importAutocryptKey(keyData: data, addr: homedir.email) { _, changed, error in
+                    XCTAssertNil(error)
+                    done(changed)
+                }
+            }
+        }
+        XCTAssertEqual(changes, [true, false, true, false])
     }
 
     func testAutocryptImportRejectsKeyWithoutSenderUID() throws {

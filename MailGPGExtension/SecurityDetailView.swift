@@ -196,7 +196,6 @@ private struct FetchKeyRow: View {
         Task {
             do {
                 if try await GPGService.shared.fetchKey(keyID: keyID) != nil {
-                    MessageSecurityHandler.shared.clearDecodeCache()
                     outcome = .fetched
                 } else {
                     outcome = .notFound

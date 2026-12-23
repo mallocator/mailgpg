@@ -132,6 +132,41 @@ final class DecodeCacheTests: XCTestCase {
         XCTAssertEqual(runs.value, 1)
     }
 
+    /// A key imported while gpg still checks a message: that check's answer is
+    /// old, so it is neither stored nor given to a later caller (MGP-128).
+    func testDecodeRunningAtInvalidationIsNotStoredOrJoined() {
+        let cache = DecodeCache<String>(limit: 24, timeout: 5)
+        cache.store("old", for: "other")
+        let started = expectation(description: "old decode started")
+        let gate = Gate()
+        let (old, oldOutcome) = decodeInBackground(cache) {
+            started.fulfill()
+            await gate.wait()
+            return "key not found"
+        }
+        wait(for: [started], timeout: 2)
+        cache.invalidate()
+        XCTAssertNil(cache.value(for: "other"))
+
+        let newStarted = expectation(description: "new decode started")
+        let newGate = Gate()
+        let (new, newOutcome) = decodeInBackground(cache) {
+            newStarted.fulfill()
+            await newGate.wait()
+            return "signed"
+        }
+        wait(for: [newStarted], timeout: 2)
+        gate.open()
+        wait(for: [old], timeout: 2)
+        XCTAssertEqual(oldOutcome(), .value("key not found"))
+        XCTAssertNil(cache.value(for: key), "the old answer is not stored")
+
+        newGate.open()
+        wait(for: [new], timeout: 2)
+        XCTAssertEqual(newOutcome(), .value("signed"))
+        XCTAssertEqual(cache.value(for: key), "signed")
+    }
+
     func testFailedDecodeIsNotCached() {
         let cache = DecodeCache<String>(limit: 24, timeout: 5)
         let runs = Counter()

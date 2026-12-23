@@ -90,8 +90,19 @@ nonisolated final class DecodeCache<Value>: @unchecked Sendable {
         lock.withLock { entries.insert(value, for: key) }
     }
 
+    /// Frees the stored results. Decodes still running store theirs.
     func removeAll() {
         lock.withLock { entries.removeAll() }
+    }
+
+    /// Makes every later `decode` start afresh, because what results depend on
+    /// changed. A decode still running answers its waiting callers, but new
+    /// ones don't join it and its result isn't stored.
+    func invalidate() {
+        lock.withLock {
+            entries.removeAll()
+            running.removeAll()
+        }
     }
 
     /// The cached result for `key`, or the result of `work`, run at most once
@@ -123,6 +134,8 @@ nonisolated final class DecodeCache<Value>: @unchecked Sendable {
                 // Cache and in-flight table change together, so a new caller
                 // finds the result in one or the other.
                 self.lock.withLock {
+                    // Otherwise `invalidate` dropped it.
+                    guard self.running[key] === pending else { return }
                     if case .success(let value?) = result { self.entries.insert(value, for: key) }
                     self.running[key] = nil
                 }

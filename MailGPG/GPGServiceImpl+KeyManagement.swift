@@ -341,7 +341,7 @@ extension GPGServiceImpl {
             guard try singlePublicKey(in: keyData).key.fingerprint == fingerprint else {
                 throw GPGXPCError.make(.gpgFailed, message: "This is not the key that was shown.")
             }
-            importKeys(keyData: keyData, reply: reply)
+            importKeys(keyData: keyData) { key, _, error in reply(key, error) }
         } catch {
             reply(nil, error as NSError)
         }
@@ -405,7 +405,7 @@ extension GPGServiceImpl {
     /// own address would become the signing key and a recipient of every Sent
     /// copy; a user ID for someone else would let the sender sign as them.
     func importAutocryptKey(keyData: Data, addr: String,
-                            reply: @escaping (Data?, Error?) -> Void) {
+                            reply: @escaping (Data?, Bool, Error?) -> Void) {
         do {
             let addr = try validatedAutocryptAddress(addr)
             let (shown, showErr, showCode) = try gpg(
@@ -418,7 +418,7 @@ extension GPGServiceImpl {
                        extraArgs: ["--import-filter", "keep-uid=mbox = \(addr)"],
                        reply: reply)
         } catch {
-            reply(nil, error as NSError)
+            reply(nil, false, error as NSError)
         }
     }
 
@@ -453,7 +453,7 @@ extension GPGServiceImpl {
     }
 
     private func importKeys(keyData: Data, extraArgs: [String] = [],
-                            reply: @escaping (Data?, Error?) -> Void) {
+                            reply: @escaping (Data?, Bool, Error?) -> Void) {
         do {
             let (_, stderr, statusText, code) = try gpgWithStatus(
                 ["--import", "--batch", "--yes"] + extraArgs,
@@ -477,9 +477,9 @@ extension GPGServiceImpl {
             guard let key = keys.first else {
                 throw GPGXPCError.make(.keyNotFound, message: "Imported key not found in keyring")
             }
-            reply(try xpcEncode(key), nil)
+            reply(try xpcEncode(key), importChangedKeyring(status: statusText), nil)
         } catch {
-            reply(nil, error as NSError)
+            reply(nil, false, error as NSError)
         }
     }
 }

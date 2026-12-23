@@ -43,9 +43,11 @@ actor GPGService {
 
     static let shared = GPGService()
 
-    private let connection = GPGServiceConnection()
+    private let connection: GPGServiceConnection
 
-    private init() {
+    /// Tests pass a connection to an in-process listener; everything else uses `shared`.
+    init(connection: GPGServiceConnection = GPGServiceConnection()) {
+        self.connection = connection
         // Seed default keyservers into the shared UserDefaults container so the
         // host app can read them without duplicating the list.
         if (Self.defaults?.stringArray(forKey: "keyservers") ?? []).isEmpty {
@@ -65,6 +67,16 @@ actor GPGService {
     /// its error handler fails the call when NSXPC drops the reply block.
     private func call<T: Sendable>(_ send: (GPGXPCProtocol, OneShotRelay<T>) -> Void) async throws -> T {
         try await withXPCReply(proxy: connection.proxy(onError:), send)
+    }
+
+    /// A call that changes the keyring or its trust. Every one goes through here:
+    /// decoded messages hold what the old keys said about their signatures, so
+    /// they are checked afresh once the call succeeded and `didChange`.
+    private func changeKeys<T: Sendable>(didChange: (T) -> Bool = { _ in true },
+                                         _ send: (GPGXPCProtocol, OneShotRelay<T>) -> Void) async throws -> T {
+        let result = try await call(send)
+        if didChange(result) { MessageSecurityHandler.shared.clearDecodeCache() }
+        return result
     }
 
     // MARK: - Diagnostics
@@ -199,7 +211,7 @@ actor GPGService {
     /// that it lacks the key.
     /// Only on the reader's request: see `GPGXPCProtocol.fetchKey`.
     func fetchKey(keyID: String) async throws -> KeyInfo? {
-        try await call { proxy, relay in
+        try await changeKeys(didChange: { $0 != nil }) { proxy, relay in
             proxy.fetchKey(keyID: keyID) { keyInfoJSON, error in
                 if let error { relay.resume(throwing: error); return }
                 guard let keyInfoJSON else {
@@ -238,7 +250,7 @@ actor GPGService {
     }
 
     func importKey(_ keyData: Data, fingerprint: String) async throws -> KeyInfo {
-        let json: Data = try await call { proxy, relay in
+        let json: Data = try await changeKeys { proxy, relay in
             proxy.importKey(keyData: keyData, fingerprint: fingerprint) { data, error in
                 relay.resume(with: data, error: error)
             }
@@ -247,12 +259,15 @@ actor GPGService {
     }
 
     func importAutocryptKey(_ keyData: Data, addr: String) async throws -> KeyInfo {
-        let json: Data = try await call { proxy, relay in
-            proxy.importAutocryptKey(keyData: keyData, addr: addr) { data, error in
-                relay.resume(with: data, error: error)
+        // Most mails bring a key already here, and those must not empty the cache.
+        let result: (json: Data, changed: Bool) = try await changeKeys(didChange: \.changed) { proxy, relay in
+            proxy.importAutocryptKey(keyData: keyData, addr: addr) { data, changed, error in
+                if let error { relay.resume(throwing: error); return }
+                guard let data else { relay.resume(throwing: GPGXPCError.make(.encodingFailed)); return }
+                relay.resume(returning: (data, changed))
             }
         }
-        return try xpcDecode(KeyInfo.self, from: json)
+        return try xpcDecode(KeyInfo.self, from: result.json)
     }
 
     func exportAutocryptKey(fingerprint: String, addr: String) async throws -> Data {
@@ -288,7 +303,7 @@ actor GPGService {
     }
 
     func deleteKey(fingerprint: String) async throws {
-        try await call { (proxy, relay: OneShotRelay<Void>) in
+        try await changeKeys { (proxy, relay: OneShotRelay<Void>) in
             proxy.deleteKey(fingerprint: fingerprint) { error in
                 if let error { relay.resume(throwing: error); return }
                 relay.resume(returning: ())
@@ -297,7 +312,7 @@ actor GPGService {
     }
 
     func lsignKey(fingerprint: String) async throws {
-        try await call { (proxy, relay: OneShotRelay<Void>) in
+        try await changeKeys { (proxy, relay: OneShotRelay<Void>) in
             proxy.lsignKey(fingerprint: fingerprint) { error in
                 if let error { relay.resume(throwing: error); return }
                 relay.resume(returning: ())
@@ -306,7 +321,7 @@ actor GPGService {
     }
 
     func setTrust(fingerprint: String, level: TrustLevel) async throws {
-        try await call { (proxy, relay: OneShotRelay<Void>) in
+        try await changeKeys { (proxy, relay: OneShotRelay<Void>) in
             proxy.setTrust(fingerprint: fingerprint, level: level.rawValue) { error in
                 if let error { relay.resume(throwing: error); return }
                 relay.resume(returning: ())

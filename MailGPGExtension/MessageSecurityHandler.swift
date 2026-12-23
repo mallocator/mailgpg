@@ -47,7 +47,7 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
     /// GPG decrypt of the same 17 MB message instead of starting one each.
     /// A caller waits at most 60 s, room for a passphrase prompt; `DecodeCache`
     /// explains that bound and the 24-entry one.
-    private let decodeCache = DecodeCache<MEDecodedMessage>(limit: 24, timeout: 60)
+    let decodeCache = DecodeCache<MEDecodedMessage>(limit: 24, timeout: 60)
 
     /// Serializes access to `encodeCache`.
     private let cacheLock = NSLock()
@@ -86,9 +86,9 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
         decodeCache.removeAll()
     }
 
-    /// Decode messages afresh, e.g. once a missing signer key was fetched.
+    /// Decode messages afresh, because a key changed. `GPGService.changeKeys` calls it.
     func clearDecodeCache() {
-        decodeCache.removeAll()
+        decodeCache.invalidate()
     }
 
     private nonisolated static func logNSError(_ error: NSError, prefix: StaticString) {

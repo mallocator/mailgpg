@@ -163,7 +163,11 @@ final class NonUTF8KeyTests: XCTestCase {
 
         let imports: [(@escaping (Data?, Error?) -> Void) -> Void] = [
             { self.svc.importKey(keyData: binary, fingerprint: latin1, reply: $0) },
-            { self.svc.importAutocryptKey(keyData: binary, addr: "juergen@example.com", reply: $0) }
+            { reply in
+                self.svc.importAutocryptKey(keyData: binary, addr: "juergen@example.com") { key, _, error in
+                    reply(key, error)
+                }
+            }
         ]
         for runImport in imports {
             XCTAssertEqual(try homedir.run(["--batch", "--yes", "--delete-secret-and-public-key", latin1]).2, 0)

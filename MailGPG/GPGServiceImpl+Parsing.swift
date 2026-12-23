@@ -413,6 +413,14 @@ extension GPGServiceImpl {
         return nil
     }
 
+    /// Whether an import added or updated a key: `IMPORT_OK <reason> <fingerprint>`
+    /// has reason 0 for a key that was already here as it is.
+    func importChangedKeyring(status: String) -> Bool {
+        status.components(separatedBy: "\n").contains {
+            statusKeyword(of: $0) == "IMPORT_OK" && $0.split(separator: " ").dropFirst(2).first != "0"
+        }
+    }
+
     /// The `micalg` value (RFC 3156 §5) for a signature gpg just made, from
     /// `[GNUPG:] SIG_CREATED <type> <key algorithm> <hash> …`.
     ///
