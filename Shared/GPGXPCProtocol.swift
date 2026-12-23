@@ -106,7 +106,8 @@ import Foundation
     /// reader's request: a signature by a key missing locally. Never called on
     /// its own when a mail opens, since a lookup tells a keyserver when and
     /// from where the mail was read. Returns a JSON-encoded `KeyInfo`, or
-    /// `nil` data (+ no error) when no keyserver has the key.
+    /// `nil` data (+ no error) when every keyserver answered that it lacks the
+    /// key. A keyserver out of reach, or a key without a user ID, is an error.
     func fetchKey(
         keyID: String,
         reply: @escaping (_ keyInfoJSON: Data?, Error?) -> Void

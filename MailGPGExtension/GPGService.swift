@@ -195,7 +195,8 @@ actor GPGService {
         }
     }
 
-    /// Fetch the key with `keyID` from the keyservers; nil when none has it.
+    /// Fetch the key with `keyID` from the keyservers; nil when every one answered
+    /// that it lacks the key.
     /// Only on the reader's request: see `GPGXPCProtocol.fetchKey`.
     func fetchKey(keyID: String) async throws -> KeyInfo? {
         try await call { proxy, relay in

@@ -33,6 +33,10 @@ enum GPGXPCError: Int, Error {
     static let ownKeyNotDeletedMessage = "This is your own key, and MailGPG never deletes a secret key. "
         + "Without it you can't read mail encrypted to it."
 
+    /// Why Fetch Key got no key although it can't say that no keyserver has it. Both follow "Could not fetch the key: ".
+    static let keyWithoutUserIDMessage = "a keyserver has it, but without a name or address, so it can't be used."
+    static let keyserverUnreachableMessage = "a keyserver could not be reached. Try again later."
+
     /// Create an `NSError` suitable for sending through XPC.
     static func make(_ code: GPGXPCError, message: String? = nil) -> NSError {
         var info: [String: Any] = [:]

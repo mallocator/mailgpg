@@ -25,7 +25,7 @@ extension GPGServiceImpl {
                   reply: @escaping (Data?, Error?) -> Void) {
         do {
             let keyID = try validatedKeyIdentifier(keyID, fieldName: "key ID")
-            if let key = try resolveKey(keyID: keyID) {
+            if let key = try receiveKey(keyID) {
                 reply(try xpcEncode(key), nil)
             } else {
                 reply(nil, nil)
@@ -35,24 +35,23 @@ extension GPGServiceImpl {
         }
     }
 
-    /// Resolve a key by email address and/or key ID.
+    /// Resolve a key by email address.
     ///
     /// Lookup order:
     ///   1. Local keyring by email (fast, no network)
     ///   2. WKD + default keyserver by email (`--locate-keys`)
     ///   3. Each extra keyserver by email (`--locate-keys --keyserver <url>`)
-    ///   4. Each keyserver by key ID (`--recv-keys`) — only when `keyID` is given
     ///
     /// Returns the best usable key found, or `nil` if none was found.
-    /// Keys are auto-imported by GPG on steps 2–4. `forEncryption` skips keys
+    /// Keys are auto-imported by GPG on steps 2 and 3. `forEncryption` skips keys
     /// without a usable encryption subkey in the lookups by address.
-    func resolveKey(email: String? = nil, keyID: String? = nil, forEncryption: Bool = false) throws -> KeyInfo? {
+    func resolveKey(email: String, forEncryption: Bool = false) throws -> KeyInfo? {
         let keyservers = currentKeyservers()
 
         // gpg reads options after operands too, so an address from a mail
         // header such as `--log-file=/path/x@y` would set an option. `--`
         // ends the options; no real address starts with a dash.
-        if let email, !email.hasPrefix("-") {
+        if !email.hasPrefix("-") {
             let pinned = pinnedFingerprint(for: email)
 
             // ── Step 1: local keyring by email ───────────────────────────
@@ -119,24 +118,55 @@ extension GPGServiceImpl {
             }
         }
 
-        // ── Step 4: recv-keys by key ID across all keyservers ────────────
-        // --recv-keys produces no colon output, so after a successful import
-        // do a local --list-keys to get a proper KeyInfo to return.
-        if let keyID {
-            let keyID = try validatedKeyIdentifier(keyID, fieldName: "key ID")
-            for ks in keyservers {
-                guard (try gpg(["--keyserver", ks, "--recv-keys",
-                                "--keyserver-options", "timeout=10", keyID])).exitCode == 0
-                else { continue }
-                log.info("resolveKey: recv-keys succeeded on configured keyserver")
-                let (listOut, _, _) = try gpg(
-                    ["--list-keys", "--with-colons", "--fixed-list-mode", keyID])
-                return parseColonOutput(String(gpgOutput: listOut),
-                                        wantSecretKeys: false).first
+        return nil
+    }
+
+    /// Imports the key with `keyID` from the first keyserver with a usable copy.
+    /// Returns nil only when every keyserver answered that it has no such key.
+    private func receiveKey(_ keyID: String) throws -> KeyInfo? {
+        var failures: Set<ReceiveFailure> = []
+        for keyserver in currentKeyservers() {
+            let (_, _, status, code) = try gpgWithStatus([
+                "--keyserver", keyserver, "--keyserver-options", "timeout=10", "--recv-keys", keyID
+            ])
+            guard code == 0 else {
+                failures.insert(receiveFailure(in: status))
+                continue
+            }
+            log.info("receiveKey: recv-keys succeeded on configured keyserver")
+            // --recv-keys prints no key listing.
+            let (listOut, _, _) = try gpg(["--list-keys", "--with-colons", "--fixed-list-mode", keyID])
+            return parseColonOutput(String(gpgOutput: listOut), wantSecretKeys: false).first
+        }
+        if failures.contains(.withoutUserID) {
+            throw GPGXPCError.make(.keyNotFound, message: GPGXPCError.keyWithoutUserIDMessage)
+        }
+        if failures.contains(.unreachable) {
+            throw GPGXPCError.make(.gpgFailed, message: GPGXPCError.keyserverUnreachableMessage)
+        }
+        return nil
+    }
+
+    private enum ReceiveFailure { case withoutUserID, unreachable, notFound }
+
+    /// Why a failed `--recv-keys` brought no key, from its status lines.
+    private func receiveFailure(in status: String) -> ReceiveFailure {
+        for line in status.components(separatedBy: "\n") {
+            let fields = line.split(separator: " ")
+            switch statusKeyword(of: line) {
+            case "IMPORT_RES" where fields.count > 2 && fields[2] != "0":
+                // A key came, but gpg took none: it imports no key without a user ID.
+                return .withoutUserID
+            case "FAILURE" where fields.count > 3 && fields[2] == "recv-keys":
+                // The low 16 bits are the error, the rest names the program. 58 is GPG_ERR_NO_DATA:
+                // dirmngr's answer to a 404, and to any other HTTP error, which gpg doesn't tell apart.
+                if let error = UInt32(fields[3]), error & 0xFFFF == 58 { return .notFound }
+            default:
+                continue
             }
         }
-
-        return nil
+        // No connection, or an answer that is no key, such as a hotel's login page.
+        return .unreachable
     }
 
     /// The key for `email` out of a gpg listing searched by that address.
