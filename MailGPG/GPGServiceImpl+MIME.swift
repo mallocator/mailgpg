@@ -517,9 +517,10 @@ extension GPGServiceImpl {
 
     /// Find the text/plain part in a message, decode its content-transfer-encoding,
     /// and return the envelope headers, part content-type, and decoded body text.
-    /// Looks at any depth of multipart (mixed > alternative is what most
-    /// clients send) and takes the first text/plain part holding an inline PGP
-    /// block, or else the first text/plain part.
+    /// Looks at every level of multipart up to `RawMessage.nestingLimit`
+    /// (mixed > alternative is what most clients send) and takes the first
+    /// text/plain part holding an inline PGP block, or else the first
+    /// text/plain part.
     private func findTextPlainBody(in message: Data) -> (envelopeHeaders: String, contentType: String, decodedBody: String)? {
         let parts = textPlainParts(in: message)
         guard let part = parts.first(where: { inlinePGPRange(in: $0.decodedBody) != nil }) ?? parts.first
@@ -527,14 +528,16 @@ extension GPGServiceImpl {
         return (splitMessage(message).headers, part.contentType, part.decodedBody)
     }
 
-    /// Every text/plain part of a MIME entity, depth first, with its
-    /// content-type and decoded body.
-    private func textPlainParts(in entity: Data) -> [(contentType: String, decodedBody: String)] {
+    /// Every text/plain part of a MIME entity within `RawMessage.nestingLimit`,
+    /// depth first, with its content-type and decoded body.
+    private func textPlainParts(in entity: Data, depth: Int = 0) -> [(contentType: String, decodedBody: String)] {
+        guard depth < RawMessage.nestingLimit else { return [] }
         let (headers, bodyData) = splitMessage(entity)
         let ct = foldedHeaderValue("content-type", in: headers) ?? "text/plain; charset=utf-8"
         if RawMessage.mediaType(of: ct).hasPrefix("multipart/") {
             guard let boundary = headerParameters(in: ct)["boundary"] else { return [] }
-            return RawMessage.bodyParts(of: bodyData, boundary: boundary).flatMap { textPlainParts(in: $0) }
+            return RawMessage.bodyParts(of: bodyData, boundary: boundary)
+                .flatMap { textPlainParts(in: $0, depth: depth + 1) }
         }
         guard ct.lowercased().hasPrefix("text/plain") else { return [] }
         let cte = foldedHeaderValue("content-transfer-encoding", in: headers)
@@ -599,18 +602,19 @@ extension GPGServiceImpl {
 
     /// The attachments of an inline-PGP message that are encrypted on their
     /// own, the way Enigmail sends them: parts named `*.pgp`, `*.gpg`, or
-    /// `*.asc` holding an armoured message, at any depth. Returns each one's
-    /// name without that suffix and its OpenPGP bytes. `excluding` is the
-    /// body's own block, which is not an attachment even when its part has a
-    /// file name.
-    func encryptedAttachments(in message: Data, excluding body: Data) -> [(filename: String, payload: Data)] {
-        guard !RawMessage.isMIMEEncrypted(message) else { return [] }
+    /// `*.asc` holding an armoured message, within `RawMessage.nestingLimit`.
+    /// Returns each one's name without that suffix and its OpenPGP bytes.
+    /// `excluding` is the body's own block, which is not an attachment even
+    /// when its part has a file name.
+    func encryptedAttachments(in message: Data, excluding body: Data,
+                              depth: Int = 0) -> [(filename: String, payload: Data)] {
+        guard depth < RawMessage.nestingLimit, !RawMessage.isMIMEEncrypted(message) else { return [] }
         let (headers, bodyData) = splitMessage(message)
         let ct = foldedHeaderValue("content-type", in: headers) ?? "text/plain"
         if RawMessage.mediaType(of: ct).hasPrefix("multipart/") {
             guard let boundary = headerParameters(in: ct)["boundary"] else { return [] }
             return RawMessage.bodyParts(of: bodyData, boundary: boundary)
-                .flatMap { encryptedAttachments(in: $0, excluding: body) }
+                .flatMap { encryptedAttachments(in: $0, excluding: body, depth: depth + 1) }
         }
         let disposition = foldedHeaderValue("content-disposition", in: headers) ?? ""
         guard let name = fileNameParameter("filename", in: disposition) ?? fileNameParameter("name", in: ct),

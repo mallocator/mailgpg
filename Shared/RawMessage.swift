@@ -15,6 +15,11 @@ nonisolated enum RawMessage {
     /// all, had its whole body scanned for one, on every call for every message.
     static let headerSearchLimit = 256 * 1024
 
+    /// How many levels of nested parts are read, the message itself being the
+    /// first. Real mail has a handful. Every reader calls itself once per level,
+    /// so without a limit a crafted message overflows the stack.
+    static let nestingLimit = 20
+
     /// The blank line that ends the header block: whichever of CRLF CRLF and
     /// LF LF comes first within `headerSearchLimit`.
     ///
@@ -84,13 +89,12 @@ nonisolated enum RawMessage {
         return PGPContent(isEncrypted: isEncrypted, isSigned: data.range(of: inlineSignedMarker) != nil)
     }
 
-    /// Whether a text/plain part, at any sane depth, is base64-encoded armour,
+    /// Whether a text/plain part within `nestingLimit` is base64-encoded armour,
     /// as gpg4o and Exchange gateways send it. An encrypted attachment alone
     /// does not count: the host app has no text to decrypt then, and readable
-    /// mail would show an error. The depth limit keeps a crafted message from
-    /// overflowing the stack inside Mail.
+    /// mail would show an error.
     private static func hasBase64ArmorText(_ entity: Data, depth: Int = 0) -> Bool {
-        guard depth < 20, let headersEnd = endOfHeaders(in: entity) else { return false }
+        guard depth < nestingLimit, let headersEnd = endOfHeaders(in: entity) else { return false }
         let contentType = contentType(of: entity) ?? "text/plain"
         let body = entity[headersEnd.upperBound...]
         if mediaType(of: contentType).hasPrefix("multipart/") {
