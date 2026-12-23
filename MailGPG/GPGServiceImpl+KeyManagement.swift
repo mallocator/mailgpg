@@ -4,6 +4,12 @@
 import Foundation
 import os
 
+extension GPGXPCError {
+    /// Why Fetch Key got no key although it can't say that no keyserver has it. Both follow "Could not fetch the key: ".
+    static let keyWithoutUserIDMessage = "a keyserver has it, but without a name or address, so it can't be used."
+    static let keyserverUnreachableMessage = "a keyserver could not be reached. Try again later."
+}
+
 extension GPGServiceImpl {
 
     // MARK: - Key management
