@@ -673,6 +673,14 @@ final class ParsingTests: XCTestCase {
             XCTAssertEqual(svc.parseVerifyStatus(status: line), expected, "verify: \(line)")
             XCTAssertEqual(svc.parseDecryptStatus(status: "[GNUPG:] DECRYPTION_OKAY\n" + line),
                            expected, "decrypt: \(line)")
+            // A good signature before or after it changes nothing.
+            let good = "[GNUPG:] GOODSIG 1122334455667788 Alice <alice@example.com>\n"
+                + "[GNUPG:] VALIDSIG AABBCCDD112233441122334411223344AABBCCDD 2021-01-01 1609459200"
+            for both in [good + "\n" + line, line + "\n" + good] {
+                XCTAssertEqual(svc.parseVerifyStatus(status: both), expected, "verify: \(both)")
+                XCTAssertEqual(svc.parseDecryptStatus(status: "[GNUPG:] DECRYPTION_OKAY\n" + both),
+                               expected, "decrypt: \(both)")
+            }
         }
     }
 

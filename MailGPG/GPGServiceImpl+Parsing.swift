@@ -211,40 +211,10 @@ extension GPGServiceImpl {
     ///   GOODSIG <keyID> <name>    — a valid signature was found
     ///   signature failures        — see `signatureFailure(line:)`
     func parseDecryptStatus(status: String) -> SecurityStatus {
-        var pending: [(email: String, keyID: String)] = []
-        var fingerprintByKeyID: [String: String] = [:]  // keyID → full fingerprint from VALIDSIG
-        var lastKeyID: String? = nil
-        var isEncrypted = false
-
-        for line in status.components(separatedBy: "\n") {
-            if statusKeyword(of: line) == "DECRYPTION_OKAY" {
-                isEncrypted = true
-            } else if statusKeyword(of: line) == "GOODSIG" {
-                let p = line.components(separatedBy: " ")
-                if p.count >= 4 {
-                    let keyID = p[2]
-                    // GOODSIG name field is the full UID string "Name <email>"
-                    let (_, email) = parseUID(p[3...].joined(separator: " "))
-                    pending.append((email: email, keyID: keyID))
-                    lastKeyID = keyID
-                }
-            } else if statusKeyword(of: line) == "VALIDSIG", let kid = lastKeyID {
-                let p = line.components(separatedBy: " ")
-                if p.count >= 3 { fingerprintByKeyID[kid] = p[2] }
-                lastKeyID = nil
-            } else if let failure = signatureFailure(line: line) {
-                return failure
-            }
-        }
-
-        let signers = pending.map { s in
-            Signer(email: s.email,
-                   fingerprint: fingerprintByKeyID[s.keyID] ?? s.keyID,
-                   trustLevel: .unknown)
-        }
-        if isEncrypted { return .encrypted(signers: signers) }
-        if !signers.isEmpty { return .signed(signers: signers) }
-        return .plain
+        let (signers, failure) = signatures(in: status)
+        if let failure { return failure }
+        if hasStatus("DECRYPTION_OKAY", in: status) { return .encrypted(signers: signers) }
+        return signers.isEmpty ? .plain : .signed(signers: signers)
     }
 
     /// Why `gpg --decrypt` failed, in words for the reader, from its status
@@ -317,41 +287,51 @@ extension GPGServiceImpl {
 
     /// Parse status lines from `gpg --verify`, read from the status file.
     func parseVerifyStatus(status: String) -> SecurityStatus {
-        let combined = status
-        var keyID: String? = nil
-        var name: String? = nil
-        var fingerprint: String? = nil
-
-        for line in combined.components(separatedBy: "\n") {
-            if statusKeyword(of: line) == "GOODSIG" {
-                let p = line.components(separatedBy: " ")
-                if p.count >= 4 {
-                    keyID = p[2]
-                    // GOODSIG name field is the full UID string "Name <email>"
-                    let (_, email) = parseUID(p[3...].joined(separator: " "))
-                    name = email.isEmpty ? p[3...].joined(separator: " ") : email
-                }
-            } else if statusKeyword(of: line) == "VALIDSIG", keyID != nil {
-                let p = line.components(separatedBy: " ")
-                if p.count >= 3 { fingerprint = p[2] }
-            } else if let failure = signatureFailure(line: line) {
-                return failure
-            }
-        }
-
-        if let keyID, let name {
-            let fp = fingerprint ?? keyID
-            return .signed(signers: [Signer(email: name, fingerprint: fp, trustLevel: .unknown)])
-        }
+        let (signers, failure) = signatures(in: status)
+        if let failure { return failure }
         // No GOODSIG in the status output means the signature did not verify.
         // There is deliberately no fallback to scraping human-readable output —
         // that text carries attacker-chosen user IDs.
-        return .signatureInvalid(reason: "No valid signature found")
+        return signers.isEmpty ? .signatureInvalid(reason: "No valid signature found") : .signed(signers: signers)
+    }
+
+    /// The signer of every good signature, in gpg's order, or the first
+    /// failure: one signature that can't be trusted decides for all.
+    /// Shared by the decrypt and verify parsers.
+    private func signatures(in status: String) -> (signers: [Signer], failure: SecurityStatus?) {
+        var signers: [Signer] = []
+        // The user ID and key ID of a GOODSIG whose VALIDSIG, the line with
+        // the full fingerprint, has not come yet.
+        var pending: (email: String, keyID: String)?
+        func add(fingerprint: String? = nil) {
+            guard let signer = pending else { return }
+            signers.append(Signer(email: signer.email, fingerprint: fingerprint ?? signer.keyID,
+                                  trustLevel: .unknown))
+            pending = nil
+        }
+
+        for line in status.components(separatedBy: "\n") {
+            let p = line.components(separatedBy: " ")
+            switch statusKeyword(of: line) {
+            case "GOODSIG" where p.count >= 4:
+                add()
+                // The rest is the full user ID, "Name <email>" or without an address.
+                let uid = p[3...].joined(separator: " ")
+                let email = parseUID(uid).email
+                pending = (email.isEmpty ? uid : email, p[2])
+            case "VALIDSIG" where p.count >= 3:
+                add(fingerprint: p[2])
+            default:
+                if let failure = signatureFailure(line: line) { return ([], failure) }
+            }
+        }
+        add()
+        return (signers, nil)
     }
 
     /// The result for a status line that says a signature can't be trusted
     /// (bad, revoked or expired key, expired signature, missing public key),
-    /// or nil for any other line. Shared by the decrypt and verify parsers.
+    /// or nil for any other line.
     private func signatureFailure(line: String) -> SecurityStatus? {
         let p = line.components(separatedBy: " ")
         let keyID = p.count >= 3 ? p[2] : "unknown"

@@ -145,9 +145,9 @@ final class GPGCryptoTests: XCTestCase {
     }
 
     /// Adds a key of gpg's default type (ed25519, signs with SHA-512).
-    private func addDefaultTypeKey() throws -> String {
+    private func addDefaultTypeKey(email: String = "default-type@example.com") throws -> String {
         let (_, stderr, code) = try homedir.run(
-            ["--batch", "--passphrase", "", "--status-fd", "2", "--quick-gen-key", "default-type@example.com"])
+            ["--batch", "--passphrase", "", "--status-fd", "2", "--quick-gen-key", email])
         XCTAssertEqual(code, 0, stderr)
         let created = try XCTUnwrap(stderr.components(separatedBy: "\n").first { $0.contains("KEY_CREATED") })
         return try XCTUnwrap(created.components(separatedBy: " ").last)
@@ -920,6 +920,32 @@ final class GPGCryptoTests: XCTestCase {
         XCTAssertTrue(signer.hasAddress("Second@Example.com"), "addresses: \(signer.emails)")
         XCTAssertTrue(signer.hasAddress(homedir.email))
         XCTAssertFalse(signer.hasAddress("other@example.com"))
+    }
+
+    /// MGP-134: a sender can sign with a new and an old key. Both signers
+    /// count, whichever of them the message comes from.
+    func testVerifyTwoGoodSignatures_keepsBothSigners() throws {
+        let emails = ["alice@example.com", "alice-old@example.org"]
+        let fingerprints = try emails.map { try addDefaultTypeKey(email: $0) }
+        let (signature, stderr, code) = try homedir.run(
+            ["--detach-sign", "--armor", "--batch"] + fingerprints.flatMap { ["--local-user", $0] },
+            input: Self.testMessage)
+        XCTAssertEqual(code, 0, stderr)
+
+        var result: Data?
+        svc.verify(data: Self.testMessage, signature: signature) { data, error in
+            XCTAssertNil(error)
+            result = data
+        }
+        let status = try xpcDecode(SecurityStatus.self, from: XCTUnwrap(result))
+        guard case .signed(let signers) = status else { return XCTFail("Expected .signed, got \(status)") }
+        XCTAssertEqual(signers.count, 2)
+        for (email, fingerprint) in zip(emails, fingerprints) {
+            XCTAssertEqual(signers.first { $0.email == email }?.fingerprint, fingerprint)
+            let checked = IncomingMessage.checkSignerMatchesSender(
+                status, messageData: Data("From: \(email)\n\nHello".utf8))
+            guard case .signed = checked else { XCTFail("From \(email): got \(checked)"); continue }
+        }
     }
 
     func testVerifyBadSignature() throws {
