@@ -39,20 +39,14 @@ final class MessageActionHandler: NSObject, MEMessageActionHandler, @unchecked S
 
     private func harvestAutocryptKey(from message: MEMessage) {
         guard GPGService.shared.getAutocryptEnabled() else { return }
-        guard let headers = message.headers,
-              let key = headers.keys.first(where: { $0.lowercased() == "autocrypt" }),
-              let value = headers[key]?.first else { return }
+        // Header names are case-insensitive, so repeats may differ in case.
+        let values = (message.headers ?? [:])
+            .filter { $0.key.lowercased() == "autocrypt" }
+            .flatMap(\.value)
+        guard !values.isEmpty else { return }
 
-        guard let parsed = AutocryptHeader.parse(value) else {
-            log.info("autocrypt: header present but unusable")
-            return
-        }
-
-        // The spec requires addr to match the From address. Without this check
-        // any sender could publish a key for any address and have it imported.
-        let from = message.fromAddress.bareAddress
-        guard !from.isEmpty, parsed.addr == from else {
-            log.error("autocrypt: addr does not match From — ignoring header")
+        guard let parsed = AutocryptHeader.usable(in: values, from: message.fromAddress.bareAddress) else {
+            log.info("autocrypt: \(values.count) header(s) present, but not exactly one valid for the From address")
             return
         }
 

@@ -26,8 +26,8 @@ public enum AutocryptHeader {
     /// be discarded — a receiver that ignored it could otherwise act on a
     /// header whose meaning was modified by a part it did not understand.
     ///
-    /// Returns nil for anything malformed. The caller must still check that
-    /// `addr` matches the message's From address before trusting the key.
+    /// Returns nil for anything malformed. It does not compare `addr` with the
+    /// message's From address: for received mail use `usable(in:from:)`.
     public static func parse(_ value: String) -> Parsed? {
         var addr: String?
         var keydata: String?
@@ -67,6 +67,17 @@ public enum AutocryptHeader {
               !data.isEmpty else { return nil }
 
         return Parsed(addr: addr, keyData: data)
+    }
+
+    /// The one header of a received mail whose key may be imported, given all of
+    /// its `Autocrypt` values and its bare, lowercased From address.
+    ///
+    /// A header whose `addr` is not the From address is invalid: otherwise any
+    /// sender could publish a key for any address. Invalid headers are skipped,
+    /// but with several valid ones the spec discards them all.
+    static func usable(in values: [String], from sender: String) -> Parsed? {
+        let valid = values.compactMap(parse).filter { $0.addr == sender }
+        return valid.count == 1 ? valid[0] : nil
     }
 
     /// The secret key whose public half goes into our outgoing `Autocrypt`

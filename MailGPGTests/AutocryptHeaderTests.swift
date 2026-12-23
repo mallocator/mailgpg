@@ -70,6 +70,35 @@ final class AutocryptHeaderTests: XCTestCase {
         XCTAssertNil(AutocryptHeader.parse(""))
     }
 
+    // MARK: - Choosing among a mail's headers (MGP-131)
+
+    private func header(_ addr: String) -> String { "addr=\(addr); keydata=\(keydata)" }
+
+    private func usable(_ values: [String]) -> AutocryptHeader.Parsed? {
+        AutocryptHeader.usable(in: values, from: "alice@example.com")
+    }
+
+    func testValidHeaderAfterInvalidOneIsUsed() {
+        XCTAssertEqual(usable(["addr=alice@example.com", header("alice@example.com")])?.keyData, keyBytes)
+    }
+
+    func testTwoValidHeadersAreBothDiscarded() {
+        XCTAssertNil(usable([header("alice@example.com"), header("alice@example.com")]))
+    }
+
+    func testHeaderForAnotherAddressIsSkipped() {
+        XCTAssertEqual(usable([header("eve@example.com"), header("alice@example.com")])?.addr, "alice@example.com")
+        XCTAssertNil(usable([header("eve@example.com")]))
+    }
+
+    func testSingleValidHeaderIsUsed() {
+        XCTAssertEqual(usable([header("alice@example.com")])?.keyData, keyBytes)
+    }
+
+    func testNoHeaderGivesNothing() {
+        XCTAssertNil(usable([]))
+    }
+
     // MARK: - Advertised key (MGP-62)
 
     private func secretKey(_ fingerprint: String, created: TimeInterval) -> KeyInfo {
