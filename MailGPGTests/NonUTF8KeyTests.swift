@@ -78,7 +78,7 @@ final class NonUTF8KeyTests: XCTestCase {
     }
 
     private func assertInvalid(_ status: SecurityStatus, _ expected: String, line: UInt = #line) {
-        guard case .signatureInvalid(let reason) = status else {
+        guard case .signatureInvalid(let reason, _) = status else {
             return XCTFail("Expected .signatureInvalid, got \(status)", line: line)
         }
         XCTAssertTrue(reason.contains(expected), reason, line: line)

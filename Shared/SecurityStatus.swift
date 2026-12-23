@@ -48,19 +48,20 @@ enum SecurityStatus: Equatable, Codable {
     /// Message was not encrypted but carries one or more valid signatures.
     case signed(signers: [Signer])
     /// A signature was present but verification failed (e.g. tampered content).
-    case signatureInvalid(reason: String)
+    /// `encrypted` says whether gpg decrypted the message carrying it.
+    case signatureInvalid(reason: String, encrypted: Bool = false)
     /// A signature was present but could not be checked, which says nothing
     /// about it: GnuPG is missing or broken, or the helper can't be reached.
     /// Only the extension makes it, from the helper's error. Never cached.
     case signatureUnchecked(reason: String)
     /// A signature was present, but gpg can't check one of its kind, e.g. made
     /// with MD5. Unlike `signatureUnchecked`, another try gives the same.
-    /// `encrypted` says whether gpg decrypted the message carrying it.
-    case signatureUnsupported(reason: String, encrypted: Bool)
+    /// `encrypted` as in `signatureInvalid`.
+    case signatureUnsupported(reason: String, encrypted: Bool = false)
     /// The message was encrypted but we could not decrypt it.
     case decryptionFailed(reason: String)
-    /// Signed or encrypted with a key we don't have locally and couldn't fetch.
-    case keyNotFound(keyID: String)
+    /// Signed with a key we don't have locally. `encrypted` as in `signatureInvalid`.
+    case keyNotFound(keyID: String, encrypted: Bool = false)
     /// No PGP content detected.
     case plain
 }
@@ -74,14 +75,11 @@ extension SecurityStatus {
     ///
     /// A failure in either layer is the message's status: a signature that
     /// does not verify, or an embedded one that does not, must not be hidden by
-    /// the layer that worked, nor an invalid one by one that was not checked.
+    /// the layer that worked, nor an invalid embedded one by any other result.
     /// Otherwise the signers of both layers count, once
     /// each, and the message is encrypted when gpg decrypted it.
     static func nested(decryption: SecurityStatus, signature: SecurityStatus) -> SecurityStatus {
-        switch (decryption, signature) {
-        case (.signatureInvalid, .signatureUnchecked), (.signatureInvalid, .signatureUnsupported): return decryption
-        default: break
-        }
+        if case .signatureInvalid = decryption { return decryption }
         guard case .signed(let verified) = signature else { return signature }
         func joined(_ embedded: [Signer]) -> [Signer] {
             var seen = Set<String>()
@@ -101,7 +99,8 @@ extension SecurityStatus {
     /// status from before it.
     var isDecrypted: Bool {
         switch self {
-        case .encrypted, .signatureUnsupported(_, encrypted: true): return true
+        case .encrypted, .signatureInvalid(_, encrypted: true), .signatureUnsupported(_, encrypted: true),
+             .keyNotFound(_, encrypted: true): return true
         default: return false
         }
     }

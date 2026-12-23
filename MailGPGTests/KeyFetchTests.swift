@@ -76,7 +76,7 @@ final class KeyFetchTests: XCTestCase {
         let keyserver = try LocalKeyserver(armoredKey: try XCTUnwrap(String(bytes: senderKey, encoding: .utf8)))
         let svc = GPGServiceImpl(gnupgHome: reader.path, keyservers: [keyserver.url])
         let mail = try signedAndEncryptedMail()
-        guard case .keyNotFound(let keyID) = try decryptStatus(mail, with: svc) else {
+        guard case .keyNotFound(let keyID, _) = try decryptStatus(mail, with: svc) else {
             XCTFail("Expected .keyNotFound before the fetch"); return
         }
 

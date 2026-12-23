@@ -699,12 +699,13 @@ final class GPGCryptoTests: XCTestCase {
         let (plain, status) = try decrypt(inlineMessageWithAttachment(signed: true, attachment: pdf,
                                                                       sender: sender))
 
-        guard case .keyNotFound(let keyID) = status else {
+        guard case .keyNotFound(let keyID, _) = status else {
             return XCTFail("Expected .keyNotFound, got \(status)")
         }
         let (senderKeys, _, _) = try sender.run(["--list-keys", "--with-colons", sender.fingerprint])
         let listing = try XCTUnwrap(String(bytes: senderKeys, encoding: .utf8))
         XCTAssertTrue(listing.contains(keyID.uppercased()), "keyID=\(keyID) is not the sender's")
+        XCTAssertTrue(status.isDecrypted)
         let str = try XCTUnwrap(String(data: plain, encoding: .utf8))
         XCTAssertTrue(str.contains("Inline secret body"), "plain=\(str)")
         XCTAssertTrue(str.contains("filename=\"report.pdf\""), "plain=\(str)")
@@ -762,25 +763,44 @@ final class GPGCryptoTests: XCTestCase {
     func testDecryptInlinePGP_revokedSigner_dropsTheAttachment() throws {
         let pdf = Data("%PDF-1.4 report bytes \u{00}\u{01}\u{02}".utf8)
         let message = try inlineMessageWithAttachment(signed: true, attachment: pdf)
-        // gpg writes a revocation certificate for every key it generates,
-        // its armour line commented out with a leading colon.
-        let certPath = "\(homedir.path)/openpgp-revocs.d/\(homedir.fingerprint).rev"
-        let cert = try String(contentsOfFile: certPath, encoding: .utf8)
-            .replacingOccurrences(of: ":-----BEGIN", with: "-----BEGIN")
-        let (_, stderr, code) = try homedir.run(["--batch", "--import"], input: Data(cert.utf8))
-        XCTAssertEqual(code, 0, "gpg import of the revocation failed: \(stderr)")
+        try revokeTestKey()
 
         let (plain, status) = try decrypt(message)
 
-        guard case .signatureInvalid(let reason) = status else {
+        guard case .signatureInvalid(let reason, _) = status else {
             return XCTFail("Expected .signatureInvalid, got \(status)")
         }
         XCTAssertTrue(reason.lowercased().contains("revoked"), "reason=\(reason)")
+        XCTAssertTrue(status.isDecrypted)
         let str = try XCTUnwrap(String(data: plain, encoding: .utf8))
         XCTAssertTrue(str.contains("Inline secret body"), "plain=\(str)")
         XCTAssertFalse(str.lowercased().contains("multipart/mixed"), "plain=\(str)")
         XCTAssertFalse(str.contains("report.pdf"), "plain=\(str)")
         XCTAssertFalse(str.contains(pdf.base64EncodedString()), "plain=\(str)")
+    }
+
+    /// An opaque signed message goes through gpg --decrypt too, but was never
+    /// encrypted, whatever its signature (MGP-142).
+    func testDecryptOpaqueSigned_revokedSigner_isNotDecrypted() throws {
+        let (signed, stderr, code) = try homedir.run(["--armor", "--sign"], input: Data("Signed only".utf8))
+        XCTAssertEqual(code, 0, stderr)
+        try revokeTestKey()
+
+        let (plain, status) = try decrypt(Data("Subject: Hi\n\n".utf8) + signed)
+
+        guard case .signatureInvalid = status else { return XCTFail("Expected .signatureInvalid, got \(status)") }
+        XCTAssertFalse(status.isDecrypted)
+        XCTAssertTrue(try XCTUnwrap(String(data: plain, encoding: .utf8)).contains("Signed only"))
+    }
+
+    /// gpg writes a revocation certificate for every key it generates,
+    /// its armour line commented out with a leading colon.
+    private func revokeTestKey() throws {
+        let certPath = "\(homedir.path)/openpgp-revocs.d/\(homedir.fingerprint).rev"
+        let cert = try String(contentsOfFile: certPath, encoding: .utf8)
+            .replacingOccurrences(of: ":-----BEGIN", with: "-----BEGIN")
+        let (_, stderr, code) = try homedir.run(["--batch", "--import"], input: Data(cert.utf8))
+        XCTAssertEqual(code, 0, "gpg import of the revocation failed: \(stderr)")
     }
 
     /// An attachment gpg can't decrypt (encrypted to a key the reader lacks)

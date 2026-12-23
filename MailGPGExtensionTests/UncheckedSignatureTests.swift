@@ -105,6 +105,43 @@ final class UncheckedSignatureTests: XCTestCase {
         XCTAssertEqual(decrypts, 1)
     }
 
+    /// Encrypted mail keeps its mark when its embedded signature fails; signed
+    /// mail that never was encrypted gets none (MGP-142).
+    func testSignatureFailureKeepsTheEncryptionMark() throws {
+        for (failure, isEncrypted) in [
+            (SecurityStatus.signatureInvalid(reason: "Bad.", encrypted: true), true),
+            (.keyNotFound(keyID: "AAAA", encrypted: true), true),
+            (.signatureInvalid(reason: "Bad."), false),
+            (.keyNotFound(keyID: "AAAA"), false)
+        ] {
+            let handler = MessageSecurityHandler(helper: .init(
+                decrypt: { _ in (Data("Subject: Hi\n\nHello\n".utf8), failure) }))
+            let decoded = try XCTUnwrap(handler.decodedMessage(forMessageData: Self.encrypted))
+            XCTAssertEqual(try status(decoded), failure)
+            XCTAssertEqual(decoded.securityInformation.isEncrypted, isEncrypted, "\(failure)")
+            XCTAssertTrue(decoded.securityInformation.signers.isEmpty)
+        }
+    }
+
+    /// Mail can hang on a signature part in a message marked encrypted
+    /// (`IncomingMessage.displayedMessage`), so it goes here too.
+    func testFailedSignatureAroundASignedEntityShowsNoSignaturePart() throws {
+        for failure in [
+            SecurityStatus.signatureInvalid(reason: "Bad.", encrypted: true),
+            .signatureUnsupported(reason: "MD5.", encrypted: true),
+            .keyNotFound(keyID: "AAAA", encrypted: true)
+        ] {
+            let handler = MessageSecurityHandler(helper: .init(
+                decrypt: { _ in (Self.signed, failure) }, verify: { _, _ in .signed(signers: []) }))
+            let decoded = try XCTUnwrap(handler.decodedMessage(forMessageData: Self.encrypted))
+            XCTAssertEqual(try status(decoded), failure)
+            XCTAssertTrue(decoded.securityInformation.isEncrypted, "\(failure)")
+            let shown = try XCTUnwrap(decoded.rawData.flatMap { String(data: $0, encoding: .utf8) })
+            XCTAssertTrue(shown.contains("Hello"), shown)
+            XCTAssertFalse(shown.contains("application/pgp-signature"), shown)
+        }
+    }
+
     /// A result that says something about the signature is still kept.
     func testInvalidSignatureIsCached() throws {
         nonisolated(unsafe) var checks = 0

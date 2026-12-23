@@ -457,9 +457,9 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
                 guard case .encrypted(let signers) = status else { return false }
                 return required.isSubset(of: Set(signers.map(\.fingerprint)))
             }
-        case .keyNotFound(let missingKeyID) where missingKeyID != "unknown":
+        case .keyNotFound(let missingKeyID, _) where missingKeyID != "unknown":
             signedLikeTheText = { status in
-                guard case .keyNotFound(let keyID) = status else { return false }
+                guard case .keyNotFound(let keyID, _) = status else { return false }
                 return keyID.caseInsensitiveCompare(missingKeyID) == .orderedSame
             }
         case .signatureUnsupported:

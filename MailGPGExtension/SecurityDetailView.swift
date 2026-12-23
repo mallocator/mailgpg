@@ -39,11 +39,11 @@ struct SecurityDetailView: View {
                     }
                 }
 
-            case .signatureInvalid(let reason), .signatureUnchecked(let reason),
+            case .signatureInvalid(let reason, _), .signatureUnchecked(let reason),
                  .signatureUnsupported(let reason, _), .decryptionFailed(let reason):
                 LabeledRow(label: "Reason", value: reason)
 
-            case .keyNotFound(let keyID):
+            case .keyNotFound(let keyID, _):
                 LabeledRow(label: "Key ID", value: keyID)
                 FetchKeyRow(keyID: keyID)
 

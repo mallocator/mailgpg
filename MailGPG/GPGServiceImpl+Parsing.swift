@@ -236,8 +236,8 @@ extension GPGServiceImpl {
     ///   ERRSIG                    — see `unsupportedSignature(status:)`
     func parseDecryptStatus(status: String) -> SecurityStatus {
         let (signers, failure) = signatures(in: status)
-        if let failure { return failure }
         let isEncrypted = hasStatus("DECRYPTION_OKAY", in: status)
+        if let failure { return isEncrypted ? failure.insideEncryption : failure }
         if signers.isEmpty, let reason = unsupportedSignature(status: status) {
             return .signatureUnsupported(reason: reason, encrypted: isEncrypted)
         }
@@ -381,7 +381,7 @@ extension GPGServiceImpl {
         let (signers, failure) = signatures(in: status)
         if let failure { return failure }
         if signers.isEmpty, let reason = unsupportedSignature(status: status) {
-            return .signatureUnsupported(reason: reason, encrypted: false)
+            return .signatureUnsupported(reason: reason)
         }
         // No GOODSIG in the status output means the signature did not verify.
         // There is deliberately no fallback to scraping human-readable output —
@@ -562,5 +562,16 @@ extension GPGServiceImpl {
     private func hashName(_ number: String) -> String? {
         ["1": "md5", "2": "sha1", "3": "ripemd160", "8": "sha256", "9": "sha384", "10": "sha512",
          "11": "sha224"][number]
+    }
+}
+
+extension SecurityStatus {
+    /// This signature failure, on a message gpg decrypted.
+    var insideEncryption: SecurityStatus {
+        switch self {
+        case .signatureInvalid(let reason, _): return .signatureInvalid(reason: reason, encrypted: true)
+        case .keyNotFound(let keyID, _):       return .keyNotFound(keyID: keyID, encrypted: true)
+        default:                               return self
+        }
     }
 }

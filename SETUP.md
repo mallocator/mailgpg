@@ -366,6 +366,10 @@ when that has a signature from the same key ID with the same problem. When
 another signature on the message is good, that one counts. This result is cached,
 as another try gives the same.
 
+Encrypted mail whose embedded signature is bad, expired or revoked, or whose
+signer key is missing, stays marked as encrypted in Mail: the status keeps that
+GnuPG decrypted it. Signed mail that was never encrypted is not marked.
+
 To see it, add a line `no-such-option` to `~/.gnupg/gpg.conf`, open a signed
 message not opened since Mail started, then remove the line and open the message
 again. Not tried in Mail; the tests cover it with real gpg and a stand-in for

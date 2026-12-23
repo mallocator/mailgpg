@@ -649,7 +649,9 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
         // multipart/signed, and its signature is not one gpg --decrypt
         // sees. Without verifying it the message read "encrypted, no
         // signer" with a signature.asc attachment.
-        if case .encrypted = decryptStatus,
+        // Also when the embedded signature failed: Mail must not get the
+        // signature part of a message marked encrypted (`displayedMessage`).
+        if decryptStatus.isDecrypted,
            let (signedData, signatureData) = RawMessage.signedParts(of: plaintext) {
             let signature = await signatureStatus(signed: signedData, signature: signatureData, helper: helper)
             log.debug("decodedMessage: verify of the signed entity inside the encryption completed")
@@ -713,7 +715,7 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
             isEncrypted: isEncrypted,
             signingError: {
                 switch status {
-                case .signatureInvalid(let r), .signatureUnchecked(let r), .signatureUnsupported(let r, _):
+                case .signatureInvalid(let r, _), .signatureUnchecked(let r), .signatureUnsupported(let r, _):
                     return NSError(domain: "MailGPG", code: 1, userInfo: [NSLocalizedDescriptionKey: r])
                 default: return nil
                 }

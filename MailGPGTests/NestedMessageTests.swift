@@ -143,6 +143,7 @@ final class NestedMessageTests: XCTestCase {
         XCTAssertEqual(SecurityStatus.nested(decryption: .encrypted(signers: []), signature: unsupported),
                        unsupported)
         XCTAssertEqual(SecurityStatus.nested(decryption: invalid, signature: unsupported), invalid)
+        XCTAssertEqual(SecurityStatus.nested(decryption: invalid, signature: .keyNotFound(keyID: "AAAA")), invalid)
     }
 
     func testNested_signersOfBothLayersCountOnce() {

@@ -372,7 +372,7 @@ final class ParsingTests: XCTestCase {
             [GNUPG:] BADSIG AABBCCDD11223344 Eve Attacker
             """
         let status = svc.parseDecryptStatus(status: stderr)
-        if case .signatureInvalid(let reason) = status {
+        if case .signatureInvalid(let reason, _) = status {
             XCTAssert(reason.contains("AABBCCDD11223344"), "reason=\(reason)")
         } else {
             XCTFail("Expected .signatureInvalid, got \(status)")
@@ -382,7 +382,7 @@ final class ParsingTests: XCTestCase {
     func testParseDecryptStatus_noPubKey() {
         let stderr = "[GNUPG:] NO_PUBKEY DEADBEEFDEADBEEF"
         let status = svc.parseDecryptStatus(status: stderr)
-        if case .keyNotFound(let keyID) = status {
+        if case .keyNotFound(let keyID, _) = status {
             XCTAssertEqual(keyID, "DEADBEEFDEADBEEF")
         } else {
             XCTFail("Expected .keyNotFound, got \(status)")
@@ -426,14 +426,14 @@ final class ParsingTests: XCTestCase {
     func testParseVerifyStatus_badSig() {
         let stdout = "[GNUPG:] BADSIG AABBCCDD11223344 Eve Attacker"
         let status = svc.parseVerifyStatus(status: stdout)
-        if case .signatureInvalid(_) = status { /* pass */ }
+        if case .signatureInvalid(_, _) = status { /* pass */ }
         else { XCTFail("Expected .signatureInvalid, got \(status)") }
     }
 
     func testParseVerifyStatus_noPubKey() {
         let stdout = "[GNUPG:] NO_PUBKEY DEADBEEFDEADBEEF"
         let status = svc.parseVerifyStatus(status: stdout)
-        if case .keyNotFound(let keyID) = status {
+        if case .keyNotFound(let keyID, _) = status {
             XCTAssertEqual(keyID, "DEADBEEFDEADBEEF")
         } else {
             XCTFail("Expected .keyNotFound, got \(status)")
@@ -446,13 +446,13 @@ final class ParsingTests: XCTestCase {
         // attacker-chosen user IDs in its human-readable output, so the old
         // fallback was forgeable by anyone who could get a key imported.
         let status = svc.parseVerifyStatus(status: "gpg: Good signature from \"Alice\"")
-        if case .signatureInvalid(_) = status { /* pass */ }
+        if case .signatureInvalid(_, _) = status { /* pass */ }
         else { XCTFail("Expected .signatureInvalid for non-status text, got \(status)") }
     }
 
     func testParseVerifyStatus_unknownFailure() {
         let status = svc.parseVerifyStatus(status: "gpg: something went wrong")
-        if case .signatureInvalid(_) = status { /* pass */ }
+        if case .signatureInvalid(_, _) = status { /* pass */ }
         else { XCTFail("Expected .signatureInvalid for unrecognised output, got \(status)") }
     }
 
@@ -571,7 +571,7 @@ final class ParsingTests: XCTestCase {
         [GNUPG:] REVKEYSIG 0E63A9F618BBC8B5 revoketest@example.com
         [GNUPG:] KEYREVOKED
         """
-        guard case .signatureInvalid(let reason) = svc.parseVerifyStatus(status: status) else {
+        guard case .signatureInvalid(let reason, _) = svc.parseVerifyStatus(status: status) else {
             return XCTFail("Expected .signatureInvalid for a revoked key")
         }
         XCTAssertTrue(reason.lowercased().contains("revoked"), "got: \(reason)")
@@ -582,7 +582,7 @@ final class ParsingTests: XCTestCase {
         [GNUPG:] KEYEXPIRED 1788380856
         [GNUPG:] EXPKEYSIG 1F3B938459C92644 exp@example.com
         """
-        guard case .signatureInvalid(let reason) = svc.parseVerifyStatus(status: status) else {
+        guard case .signatureInvalid(let reason, _) = svc.parseVerifyStatus(status: status) else {
             return XCTFail("Expected .signatureInvalid for an expired key")
         }
         XCTAssertTrue(reason.lowercased().contains("expired"), "got: \(reason)")
@@ -623,7 +623,7 @@ final class ParsingTests: XCTestCase {
         // the much stronger fact that the owner revoked the key.
         let status = svc.parseVerifyStatus(
             status: "[GNUPG:] REVKEYSIG DEADBEEFDEADBEEF Alice <alice@example.com>")
-        if case .signatureInvalid(let reason) = status {
+        if case .signatureInvalid(let reason, _) = status {
             XCTAssertTrue(reason.lowercased().contains("revoked"), "got: \(reason)")
         } else {
             XCTFail("Expected .signatureInvalid for a revoked key, got \(status)")
@@ -633,7 +633,7 @@ final class ParsingTests: XCTestCase {
     func testParseVerifyStatus_expiredKeyIsNotAValidSignature() {
         let status = svc.parseVerifyStatus(
             status: "[GNUPG:] EXPKEYSIG DEADBEEFDEADBEEF Alice <alice@example.com>")
-        if case .signatureInvalid(let reason) = status {
+        if case .signatureInvalid(let reason, _) = status {
             XCTAssertTrue(reason.lowercased().contains("expired"), "got: \(reason)")
         } else {
             XCTFail("Expected .signatureInvalid for an expired key, got \(status)")
@@ -645,7 +645,7 @@ final class ParsingTests: XCTestCase {
             [GNUPG:] DECRYPTION_OKAY
             [GNUPG:] REVKEYSIG DEADBEEFDEADBEEF Alice <alice@example.com>
             """)
-        if case .signatureInvalid(let reason) = status {
+        if case .signatureInvalid(let reason, _) = status {
             XCTAssertTrue(reason.lowercased().contains("revoked"), "got: \(reason)")
         } else {
             XCTFail("Expected .signatureInvalid for a revoked key, got \(status)")
@@ -672,14 +672,14 @@ final class ParsingTests: XCTestCase {
         for (line, expected) in cases {
             XCTAssertEqual(svc.parseVerifyStatus(status: line), expected, "verify: \(line)")
             XCTAssertEqual(svc.parseDecryptStatus(status: "[GNUPG:] DECRYPTION_OKAY\n" + line),
-                           expected, "decrypt: \(line)")
+                           expected.insideEncryption, "decrypt: \(line)")
             // A good signature before or after it changes nothing.
             let good = "[GNUPG:] GOODSIG 1122334455667788 Alice <alice@example.com>\n"
                 + "[GNUPG:] VALIDSIG AABBCCDD112233441122334411223344AABBCCDD 2021-01-01 1609459200"
             for both in [good + "\n" + line, line + "\n" + good] {
                 XCTAssertEqual(svc.parseVerifyStatus(status: both), expected, "verify: \(both)")
                 XCTAssertEqual(svc.parseDecryptStatus(status: "[GNUPG:] DECRYPTION_OKAY\n" + both),
-                               expected, "decrypt: \(both)")
+                               expected.insideEncryption, "decrypt: \(both)")
             }
         }
     }
@@ -720,6 +720,20 @@ final class ParsingTests: XCTestCase {
                 return XCTFail("The good signature counts")
             }
             XCTAssertEqual(signers.map(\.email), ["alice@example.com"])
+        }
+    }
+
+    /// The mail was encrypted whatever became of its signature. Only
+    /// DECRYPTION_OKAY says so, before or after the signature's lines: gpg
+    /// --decrypt also reads signed messages that never were (MGP-142).
+    func testParseDecryptStatus_signatureFailureKeepsTheEncryption() {
+        for keyword in ["BADSIG", "EXPSIG", "EXPKEYSIG", "REVKEYSIG", "NO_PUBKEY"] {
+            let line = "[GNUPG:] \(keyword) AABBCCDD11223344 Eve"
+            let okay = "[GNUPG:] DECRYPTION_OKAY"
+            XCTAssertTrue(svc.parseDecryptStatus(status: okay + "\n" + line).isDecrypted, keyword)
+            XCTAssertTrue(svc.parseDecryptStatus(status: line + "\n" + okay).isDecrypted, keyword)
+            XCTAssertFalse(svc.parseDecryptStatus(status: line).isDecrypted, keyword)
+            XCTAssertFalse(svc.parseDecryptStatus(status: line + " " + okay).isDecrypted, keyword)
         }
     }
 
