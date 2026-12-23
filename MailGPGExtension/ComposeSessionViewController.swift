@@ -9,23 +9,29 @@ import SwiftUI
 class ComposeSessionViewController: MEExtensionViewController {
 
     private let state: ComposeSessionState
+    private let sender: @MainActor () -> String
+    private let helper: ComposeSecurityView.Helper
 
-    init(state: ComposeSessionState) {
+    init(state: ComposeSessionState, sender: @escaping @MainActor () -> String,
+         helper: ComposeSecurityView.Helper = .init()) {
         self.state = state
+        self.sender = sender
+        self.helper = helper
         super.init(nibName: nil, bundle: nil)
     }
 
     required init?(coder: NSCoder) {
-        fatalError("init(coder:) not supported — use init(state:)")
+        fatalError("init(coder:) not supported — use init(state:sender:)")
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
 
-        let hosting = NSHostingController(rootView: ComposeSecurityView(state: state) { [weak self] height in
-            // The bar and the recipients appear after the panel is sized.
-            self?.preferredContentSize.height = height.rounded(.up)
-        })
+        let hosting = NSHostingController(rootView: ComposeSecurityView(
+            state: state, sender: sender, helper: helper) { [weak self] height in
+                // The bar, the recipients and the signing reason appear after the panel is sized.
+                self?.preferredContentSize.height = height.rounded(.up)
+            })
         hosting.sizingOptions = .preferredContentSize
 
         addChild(hosting)

@@ -238,7 +238,8 @@ Mail.
 
 **"No secret key found for <address>."** Deliberate — the key that signs must
 carry the From address as a user ID, rather than the extension silently signing
-with whatever key came first. Add the address:
+with whatever key came first. The compose panel says "Signing unavailable" and why
+before you send. Add the address:
 
 ```bash
 gpg --edit-key <fingerprint>

@@ -98,6 +98,8 @@ final class ComposeSessionState: ObservableObject, @unchecked Sendable {
     /// session opens so `additionalHeaders` — which must answer synchronously —
     /// has it ready by send time.
     @Published var autocryptHeader: String?
+    /// Whether the From address can sign. The panel looks it up each time it appears.
+    @MainActor @Published var signing = SigningStatus.checking
     /// The key being imported in Manage Keys. Here, so it outlives the panel.
     @MainActor private(set) lazy var keyImport = KeyImport()
 
@@ -114,11 +116,23 @@ struct ComposeSecurityView: View {
     @ObservedObject var state: ComposeSessionState
     @State private var hostAppAvailable: Bool? = nil
     @State private var showsKeys: Bool
+    /// The From address now; it can change while the window is open.
+    private let sender: @MainActor () -> String
+    private let helper: Helper
     /// Told the height the first page needs at the panel's width.
     private let onHeightChange: (CGFloat) -> Void
 
-    init(state: ComposeSessionState, onHeightChange: @escaping (CGFloat) -> Void = { _ in }) {
+    /// What the panel asks the helper. Tests replace it.
+    struct Helper {
+        var ping: @MainActor () async throws -> Void = { _ = try await GPGService.shared.ping() }
+        var secretKeys: @MainActor () async throws -> [KeyInfo] = { try await GPGService.shared.listSecretKeys() }
+    }
+
+    init(state: ComposeSessionState, sender: @escaping @MainActor () -> String, helper: Helper = Helper(),
+         onHeightChange: @escaping (CGFloat) -> Void = { _ in }) {
         self.state = state
+        self.sender = sender
+        self.helper = helper
         self.onHeightChange = onHeightChange
         // The file dialog closed the panel: go back to where its result is.
         _showsKeys = State(initialValue: state.keyImport.isPending)
@@ -146,18 +160,7 @@ struct ComposeSecurityView: View {
                 Divider()
 
                 // Status indicators
-                HStack(spacing: 10) {
-                    Image(systemName: "signature")
-                        .foregroundStyle(.blue)
-                        .frame(width: 20, alignment: .center)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Signing available")
-                            .font(.callout)
-                    }
-                    Spacer()
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                }
+                SigningRow(status: state.signing)
 
                 HStack(spacing: 10) {
                     Image(systemName: state.canEncrypt ? "lock.fill" : "lock.open")
@@ -244,18 +247,68 @@ struct ComposeSecurityView: View {
                 KeyManagementView(keyImport: state.keyImport)
             }
             .task {
+                // Runs each time the panel appears: don't show the answer for an earlier From address.
+                state.signing = .checking
                 do {
-                    _ = try await GPGService.shared.ping()
+                    try await helper.ping()
                     hostAppAvailable = true
                 } catch {
                     hostAppAvailable = false
+                    state.signing = .unavailable("The MailGPG helper is not running.")
+                    return
                 }
+                let signing = await SigningStatus.load(sender: sender, secretKeys: helper.secretKeys)
+                // Closed meanwhile: a reopened panel looks it up itself.
+                if !Task.isCancelled { state.signing = signing }
             }
         }
     }
 }
 
 // MARK: - Subviews
+
+private struct SigningRow: View {
+    let status: SigningStatus
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "signature")
+                .foregroundStyle(status == .available ? .blue : .secondary)
+                .frame(width: 20, alignment: .center)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.callout)
+                if case .unavailable(let reason) = status {
+                    // A long address may wrap after "@" and "."; otherwise it gets a hyphen that isn't in it.
+                    Text(reason.replacing(/[@.]/) { "\($0.output)\u{200B}" })
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer()
+            switch status {
+            case .checking:
+                ProgressView()
+                    .controlSize(.mini)
+            case .available:
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+            case .unavailable:
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(.orange)
+            }
+        }
+    }
+
+    private var title: String {
+        switch status {
+        case .checking: "Checking signing…"
+        case .available: "Signing available"
+        case .unavailable: "Signing unavailable"
+        }
+    }
+}
 
 /// The three policy switches, in their own view.
 ///
@@ -402,7 +455,7 @@ private struct RecipientRow: View {
         "alice@example.com": .found,
         "bob@example.com": .found,
     ]
-    return ComposeSecurityView(state: state)
+    return ComposeSecurityView(state: state, sender: { "me@example.com" })
 }
 
 #Preview("Missing key") {
@@ -411,9 +464,9 @@ private struct RecipientRow: View {
         "alice@example.com": .found,
         "carol@example.com": .notFound,
     ]
-    return ComposeSecurityView(state: state)
+    return ComposeSecurityView(state: state, sender: { "me@example.com" })
 }
 
 #Preview("No recipients yet") {
-    ComposeSecurityView(state: ComposeSessionState())
+    ComposeSecurityView(state: ComposeSessionState(), sender: { "me@example.com" })
 }

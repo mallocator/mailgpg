@@ -175,7 +175,7 @@ nonisolated final class ComposeSessionHandler: NSObject, MEComposeSessionHandler
     @MainActor
     func viewController(for session: MEComposeSession) -> MEExtensionViewController {
         let state = ComposeStateStore.shared.state(for: session.sessionID) ?? ComposeStateStore.shared.register(session)
-        return ComposeSessionViewController(state: state)
+        return ComposeSessionViewController(state: state, sender: { session.mailMessage.fromAddress.bareAddress })
     }
 
     // MARK: - Headers
