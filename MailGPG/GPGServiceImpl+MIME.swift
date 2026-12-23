@@ -145,10 +145,29 @@ extension GPGServiceImpl {
         return out.joined(separator: eol)
     }
 
+    /// The Content-* fields of a header block except Content-Type, each with
+    /// its continuation lines. They describe the body (RFC 2045 §9), so they
+    /// belong to the part that holds it: left on an encrypted message, a
+    /// Content-Disposition shows the file name of a mail that is one attachment.
+    private func contentFields(in headers: String) -> [(name: String, lines: [String])] {
+        var fields: [(name: String, lines: [String])] = []
+        var inContentField = false
+        for line in headerLines(from: headers) {
+            if line.hasPrefix(" ") || line.hasPrefix("\t") {
+                if inContentField { fields[fields.count - 1].lines.append(line) }
+                continue
+            }
+            let name = String(line.prefix { $0 != ":" }).lowercased()
+            inContentField = name.hasPrefix("content-") && name != "content-type"
+            if inContentField { fields.append((name, [line])) }
+        }
+        return fields
+    }
+
     // MARK: - PGP/MIME builders (RFC 3156)
 
     /// Build a self-contained inner MIME entity from the original message's
-    /// Content-Type (+ Content-Transfer-Encoding) and body. This is what gets
+    /// Content-* headers and body. This is what gets
     /// encrypted — so when the recipient decrypts, the output starts with MIME
     /// headers and can be parsed correctly. Without this, multipart/alternative
     /// bodies (text + html) lose their Content-Type wrapper and recipients see
@@ -156,7 +175,6 @@ extension GPGServiceImpl {
     func buildInnerMIMEEntity(rawHeaders: String, body: Data) -> Data {
         let origCT  = foldedHeaderValue("content-type", in: rawHeaders)
                    ?? "text/plain; charset=utf-8"
-        let origCTE = foldedHeaderValue("content-transfer-encoding", in: rawHeaders)
 
         // Protected headers (the "Memory Hole" convention, as implemented by
         // Thunderbird, Proton and OpenKeychain): the real Subject travels inside
@@ -169,9 +187,7 @@ extension GPGServiceImpl {
         var entity = "Content-Type: \(origCT)"
         if subject != nil { entity += "; protected-headers=\"v1\"" }
         entity += "\r\n"
-        if let cte = origCTE {
-            entity += "Content-Transfer-Encoding: \(cte)\r\n"
-        }
+        for line in contentFields(in: rawHeaders).flatMap(\.lines) { entity += line + "\r\n" }
         if let subject {
             entity += "Subject: \(subject)\r\n"
         }
@@ -198,12 +214,9 @@ extension GPGServiceImpl {
         let eol = lineEnding(in: rawHeaders)
         let origCT  = foldedHeaderValue("content-type", in: rawHeaders)
                    ?? "text/plain; charset=utf-8"
-        let origCTE = foldedHeaderValue("content-transfer-encoding", in: rawHeaders)
 
         var part = "Content-Type: \(origCT)" + eol
-        if let cte = origCTE {
-            part += "Content-Transfer-Encoding: \(cte)" + eol
-        }
+        for line in contentFields(in: rawHeaders).flatMap(\.lines) { part += line + eol }
         part += eol
         var partData = Data(part.utf8)
         partData.append(body)
@@ -218,14 +231,12 @@ extension GPGServiceImpl {
         // Detect line ending style from the original message — Mail.app uses LF (\n),
         // not CRLF (\r\n). Returning mismatched line endings crashes Mail's MIME parser.
         let eol = lineEnding(in: rawHeaders)
-        let origCTE = foldedHeaderValue("content-transfer-encoding", in: rawHeaders)
-
 
         // MEEncodedOutgoingMessage.rawData must be a complete RFC 2822 message.
         // Strategy: start with the original envelope headers and:
         //   1. Replace Content-Type with our multipart/signed type (and new boundary).
-        //   2. Remove Content-Transfer-Encoding from the top level (it now lives inside
-        //      the first signed sub-part).
+        //   2. Remove the other Content-* headers from the top level (they now live
+        //      inside the first signed sub-part).
         //   3. Strip our internal X-Mailgpg-* headers so they don't appear in the wire msg.
         //   4. Ensure MIME-Version: 1.0 is present.
         var headers = setHeader(
@@ -233,9 +244,7 @@ extension GPGServiceImpl {
             to: "multipart/signed; micalg=\"\(micalg)\";" +
                 " protocol=\"application/pgp-signature\"; boundary=\"\(boundary)\"",
             in: rawHeaders)
-        if origCTE != nil {
-            headers = removeHeader("content-transfer-encoding", from: headers)
-        }
+        for field in contentFields(in: headers) { headers = removeHeader(field.name, from: headers) }
         headers = removeHeader("x-mailgpg-sign",      from: headers)
         headers = removeHeader("x-mailgpg-encrypt",   from: headers)
         headers = removeHeader("x-mailgpg-sessionid", from: headers)
@@ -278,7 +287,6 @@ extension GPGServiceImpl {
         let boundary = "MailGPGEnc_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
         let (rawHeaders, _) = splitMessage(original)
         let eol = lineEnding(in: rawHeaders)
-        let origCTE = foldedHeaderValue("content-transfer-encoding", in: rawHeaders)
 
         // Build full RFC 2822 message with updated envelope headers.
         var headers = setHeader(
@@ -286,9 +294,7 @@ extension GPGServiceImpl {
             to: "multipart/encrypted;" +
                 " protocol=\"application/pgp-encrypted\"; boundary=\"\(boundary)\"",
             in: rawHeaders)
-        if origCTE != nil {
-            headers = removeHeader("content-transfer-encoding", from: headers)
-        }
+        for field in contentFields(in: headers) { headers = removeHeader(field.name, from: headers) }
         headers = removeHeader("x-mailgpg-sign",      from: headers)
         headers = removeHeader("x-mailgpg-encrypt",   from: headers)
         headers = removeHeader("x-mailgpg-sessionid", from: headers)
@@ -756,7 +762,7 @@ extension GPGServiceImpl {
         let eol = lineEnding(in: outerHeaders)
 
         var contentType = "text/plain; charset=utf-8"
-        var contentTransferEncoding: String? = nil
+        var innerFields: [(name: String, lines: [String])] = []
         var subject: String? = nil
         // The body stays as bytes from here on. Headers are ASCII and safe to
         // treat as text; the body is whatever charset the sender declared, and
@@ -775,7 +781,7 @@ extension GPGServiceImpl {
                 if let ct = foldedHeaderValue("content-type", in: innerHeaders) {
                     contentType = ct
                 }
-                contentTransferEncoding = foldedHeaderValue("content-transfer-encoding", in: innerHeaders)
+                innerFields = contentFields(in: innerHeaders)
                 subject = foldedHeaderValue("subject", in: innerHeaders)
                 bodyData = Data(plaintext[separator.upperBound...])
                 log.info("decrypt: inner MIME entity detected")
@@ -788,9 +794,10 @@ extension GPGServiceImpl {
         headers = removeHeader("content-transfer-encoding", from: headers)
         headers = removeHeader("x-mailgpg-sessionid", from: headers)
         headers = setHeader("Content-Type", to: contentType, in: headers)
-        if let cte = contentTransferEncoding {
-            headers = setHeader("Content-Transfer-Encoding", to: cte, in: headers)
-        }
+        // An outer field the inside lacks stays: mail sent by earlier versions
+        // has the attachment's file name only there.
+        for field in innerFields { headers = removeHeader(field.name, from: headers) }
+        for line in innerFields.flatMap(\.lines) { headers += eol + line }
         if let subject {
             headers = removeHeader("subject", from: headers)
             headers = setHeader("Subject", to: subject, in: headers)
