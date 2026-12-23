@@ -159,11 +159,10 @@ final class NonUTF8KeyTests: XCTestCase {
 
     func testImportsReturnTheKey() throws {
         let latin1 = try addLatin1Key()
-        let armored = try XCTUnwrap(String(data: homedir.run(["--export", "--armor", latin1]).0, encoding: .utf8))
         let binary = try homedir.run(["--export", latin1]).0
 
         let imports: [(@escaping (Data?, Error?) -> Void) -> Void] = [
-            { self.svc.importKey(armoredKey: armored, reply: $0) },
+            { self.svc.importKey(keyData: binary, fingerprint: latin1, reply: $0) },
             { self.svc.importAutocryptKey(keyData: binary, addr: "juergen@example.com", reply: $0) }
         ]
         for runImport in imports {

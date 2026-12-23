@@ -38,7 +38,7 @@ struct KeyDetailView: View {
                 LabeledContent("Email", value: key.email.isEmpty ? "—" : key.email)
                 LabeledContent("Key ID", value: key.keyID)
                 LabeledContent("Fingerprint") {
-                    Text(formattedFingerprint(key.fingerprint))
+                    Text(key.formattedFingerprint)
                         .font(.caption.monospaced())
                         .textSelection(.enabled)
                 }
@@ -215,23 +215,14 @@ struct KeyDetailView: View {
     private var unverifiedAddresses: [String] {
         key.emails.filter { !key.locallyVerified.contains($0) }
     }
+}
 
-    private func formattedFingerprint(_ fp: String) -> String {
-        // Group into 4-char blocks separated by spaces, with a double space at the midpoint.
-        let chars = Array(fp)
-        var groups: [String] = []
-        var i = 0
-        while i < chars.count {
-            let end = min(i + 4, chars.count)
-            groups.append(String(chars[i..<end]))
-            i += 4
-        }
-        // Insert extra space between group 5 and 6 (the midpoint).
-        if groups.count >= 6 {
-            let left  = groups[0..<5].joined(separator: " ")
-            let right = groups[5...].joined(separator: " ")
-            return left + "  " + right
-        }
-        return groups.joined(separator: " ")
+extension KeyInfo {
+    /// The fingerprint in 4-character blocks, with a double space at the midpoint.
+    var formattedFingerprint: String {
+        let chars = Array(fingerprint)
+        let groups = stride(from: 0, to: chars.count, by: 4).map { String(chars[$0..<min($0 + 4, chars.count)]) }
+        guard groups.count >= 6 else { return groups.joined(separator: " ") }
+        return groups[..<5].joined(separator: " ") + "  " + groups[5...].joined(separator: " ")
     }
 }

@@ -4,9 +4,29 @@
 import SwiftUI
 
 struct KeyManagementView: View {
-    @State private var selectedTab = 0
+    @ObservedObject var keyImport: KeyImport
+    @State private var selectedTab: Int
+
+    init(keyImport: KeyImport) {
+        self.keyImport = keyImport
+        _selectedTab = State(initialValue: keyImport.isPending ? 1 : 0)
+    }
 
     var body: some View {
+        Group {
+            if let candidate = keyImport.candidate {
+                ImportKeyView(preview: candidate.preview, keyImport: keyImport)
+            } else {
+                tabs
+            }
+        }
+        // Without it the wrapping messages are measured as one narrow column and the panel grows off the screen.
+        .frame(minWidth: 280)
+        .navigationTitle("Key Management")
+        .onDisappear { keyImport.dismissFailure() }
+    }
+
+    private var tabs: some View {
         VStack(spacing: 0) {
             Picker("Tab", selection: $selectedTab) {
                 Label("My Keys", systemImage: "key.fill").tag(0)
@@ -23,9 +43,9 @@ struct KeyManagementView: View {
                 MyKeysTab()
             } else {
                 PublicKeysTab()
+                ImportKeyBar(keyImport: keyImport)
             }
         }
-        .navigationTitle("Key Management")
     }
 }
 

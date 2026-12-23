@@ -27,7 +27,9 @@
 		3A4E0000000000000000B003 /* DecodeCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A4E0000000000000000B001 /* DecodeCache.swift */; };
 		3A4E00000000000000010003 /* CorrespondentStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A4E00000000000000010001 /* CorrespondentStore.swift */; };
 		3A4E0000000000000000C002 /* XPCReply.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A4E0000000000000000C001 /* XPCReply.swift */; };
+		3A4E0000000000000100C002 /* KeyImportPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A4E0000000000000100C001 /* KeyImportPreview.swift */; };
 		3A4E0000000000000000C003 /* XPCReply.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A4E0000000000000000C001 /* XPCReply.swift */; };
+		3A4E0000000000000100C003 /* KeyImportPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A4E0000000000000100C001 /* KeyImportPreview.swift */; };
 		3A4E0000000000000000E002 /* GPGServiceConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A4E0000000000000000E001 /* GPGServiceConnection.swift */; };
 		3A4E0000000000000000E003 /* GPGServiceConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A4E0000000000000000E001 /* GPGServiceConnection.swift */; };
 		3A4E0000000000000000D002 /* OutgoingMessage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A4E0000000000000000D001 /* OutgoingMessage.swift */; };
@@ -50,6 +52,7 @@
 		E69000000000000000000109 /* OutgoingMessage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A4E0000000000000000D001 /* OutgoingMessage.swift */; };
 		E6900000000000000000010A /* IncomingMessage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A4E0000000000000000F001 /* IncomingMessage.swift */; };
 		E6900000000000000000010B /* XPCReply.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A4E0000000000000000C001 /* XPCReply.swift */; };
+		E6900000000000000100010B /* KeyImportPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A4E0000000000000100C001 /* KeyImportPreview.swift */; };
 		E6900000000000000000010C /* GPGServiceConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A4E0000000000000000E001 /* GPGServiceConnection.swift */; };
 /* End PBXBuildFile section */
 
@@ -117,6 +120,7 @@
 		3A4E0000000000000000B001 /* DecodeCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DecodeCache.swift; sourceTree = "<group>"; };
 		3A4E00000000000000010001 /* CorrespondentStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CorrespondentStore.swift; sourceTree = "<group>"; };
 		3A4E0000000000000000C001 /* XPCReply.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XPCReply.swift; sourceTree = "<group>"; };
+		3A4E0000000000000100C001 /* KeyImportPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyImportPreview.swift; sourceTree = "<group>"; };
 		3A4E0000000000000000E001 /* GPGServiceConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GPGServiceConnection.swift; sourceTree = "<group>"; };
 		E740A487D0E04695BEC7B959 /* TrustLevel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrustLevel.swift; sourceTree = "<group>"; };
 		4A0000000000000000000001 /* net.pyxzl.mailgpg.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = net.pyxzl.mailgpg.plist; sourceTree = "<group>"; };
@@ -215,6 +219,7 @@
 				3A4E0000000000000000D001 /* OutgoingMessage.swift */,
 				3A4E0000000000000000F001 /* IncomingMessage.swift */,
 				3A4E0000000000000000C001 /* XPCReply.swift */,
+				3A4E0000000000000100C001 /* KeyImportPreview.swift */,
 				3A4E0000000000000000E001 /* GPGServiceConnection.swift */,
 			);
 			path = Shared;
@@ -472,6 +477,7 @@
 				3A4E0000000000000000B002 /* DecodeCache.swift in Sources */,
 				3A4E00000000000000010002 /* CorrespondentStore.swift in Sources */,
 				3A4E0000000000000000C002 /* XPCReply.swift in Sources */,
+				3A4E0000000000000100C002 /* KeyImportPreview.swift in Sources */,
 				3A4E0000000000000000E002 /* GPGServiceConnection.swift in Sources */,
 				3A4E0000000000000000D002 /* OutgoingMessage.swift in Sources */,
 				3A4E0000000000000000F002 /* IncomingMessage.swift in Sources */,
@@ -493,6 +499,7 @@
 				3A4E0000000000000000B003 /* DecodeCache.swift in Sources */,
 				3A4E00000000000000010003 /* CorrespondentStore.swift in Sources */,
 				3A4E0000000000000000C003 /* XPCReply.swift in Sources */,
+				3A4E0000000000000100C003 /* KeyImportPreview.swift in Sources */,
 				3A4E0000000000000000E003 /* GPGServiceConnection.swift in Sources */,
 				3A4E0000000000000000D003 /* OutgoingMessage.swift in Sources */,
 				3A4E0000000000000000F003 /* IncomingMessage.swift in Sources */,
@@ -523,6 +530,7 @@
 				E69000000000000000000109 /* OutgoingMessage.swift in Sources */,
 				E6900000000000000000010A /* IncomingMessage.swift in Sources */,
 				E6900000000000000000010B /* XPCReply.swift in Sources */,
+				E6900000000000000100010B /* KeyImportPreview.swift in Sources */,
 				E6900000000000000000010C /* GPGServiceConnection.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

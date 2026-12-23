@@ -228,17 +228,22 @@ actor GPGService {
         }
     }
 
-    func importKey(armoredKey: String) async throws -> KeyInfo {
-        try await call { proxy, relay in
-            proxy.importKey(armoredKey: armoredKey) { keyInfoJSON, error in
-                if let error { relay.resume(throwing: error); return }
-                guard let keyInfoJSON else {
-                    relay.resume(throwing: GPGXPCError.make(.encodingFailed))
-                    return
-                }
-                relay.resume(with: keyInfoJSON, as: KeyInfo.self)
+    func previewKey(_ keyData: Data) async throws -> KeyImportPreview {
+        let json: Data = try await call { proxy, relay in
+            proxy.previewKey(keyData: keyData) { data, error in
+                relay.resume(with: data, error: error)
             }
         }
+        return try xpcDecode(KeyImportPreview.self, from: json)
+    }
+
+    func importKey(_ keyData: Data, fingerprint: String) async throws -> KeyInfo {
+        let json: Data = try await call { proxy, relay in
+            proxy.importKey(keyData: keyData, fingerprint: fingerprint) { data, error in
+                relay.resume(with: data, error: error)
+            }
+        }
+        return try xpcDecode(KeyInfo.self, from: json)
     }
 
     func importAutocryptKey(_ keyData: Data, addr: String) async throws -> KeyInfo {

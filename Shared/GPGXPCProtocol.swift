@@ -119,10 +119,20 @@ import Foundation
         reply: @escaping (_ keyListJSON: Data?, Error?) -> Void
     )
 
-    /// Import an ASCII-armored public key into the local keychain.
+    /// Describe the key in `keyData` (armored or binary) without importing it.
+    /// Returns a JSON-encoded `KeyImportPreview`. Fails with `noKey`,
+    /// `secretKey` or `severalKeys` unless the data is exactly one public key.
+    func previewKey(
+        keyData: Data,
+        reply: @escaping (_ previewJSON: Data?, Error?) -> Void
+    )
+
+    /// Import the key in `keyData`, checked as in `previewKey`, if its
+    /// fingerprint is `fingerprint`: the one the user confirmed.
     /// Returns a JSON-encoded `KeyInfo` for the imported key.
     func importKey(
-        armoredKey: String,
+        keyData: Data,
+        fingerprint: String,
         reply: @escaping (_ keyInfoJSON: Data?, Error?) -> Void
     )
 

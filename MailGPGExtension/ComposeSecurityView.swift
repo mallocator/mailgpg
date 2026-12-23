@@ -78,6 +78,8 @@ final class ComposeSessionState: ObservableObject, @unchecked Sendable {
     /// session opens so `additionalHeaders` — which must answer synchronously —
     /// has it ready by send time.
     @Published var autocryptHeader: String?
+    /// The key being imported in Manage Keys. Here, so it outlives the panel.
+    @MainActor private(set) lazy var keyImport = KeyImport()
 
     /// Encryption is only possible when every recipient has a known public key.
     var canEncrypt: Bool {
@@ -91,6 +93,13 @@ final class ComposeSessionState: ObservableObject, @unchecked Sendable {
 struct ComposeSecurityView: View {
     @ObservedObject var state: ComposeSessionState
     @State private var hostAppAvailable: Bool? = nil
+    @State private var showsKeys: Bool
+
+    init(state: ComposeSessionState) {
+        self.state = state
+        // The file dialog closed the panel: go back to where its result is.
+        _showsKeys = State(initialValue: state.keyImport.isPending)
+    }
 
     var body: some View {
         NavigationStack {
@@ -174,8 +183,8 @@ struct ComposeSecurityView: View {
 
                 PGPOptionsToggles()
 
-                NavigationLink {
-                    KeyManagementView()
+                Button {
+                    showsKeys = true
                 } label: {
                     Label("Manage Keys", systemImage: "key.2.on.ring")
                         .font(.callout)
@@ -205,6 +214,9 @@ struct ComposeSecurityView: View {
             .padding(.top, 40)
             .padding(.bottom, 40)
             .frame(minWidth: 280)
+            .navigationDestination(isPresented: $showsKeys) {
+                KeyManagementView(keyImport: state.keyImport)
+            }
             .task {
                 do {
                     _ = try await GPGService.shared.ping()

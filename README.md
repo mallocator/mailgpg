@@ -119,6 +119,24 @@ The policy is off by default: it withholds a working feature on a guess about
 someone else's mail client, and when it guesses wrong the extension looks
 broken.
 
+## Adding a key someone sent you
+
+Open the compose panel, **Manage Keys**, **All Public Keys**, and choose
+**Import Key** at the bottom:
+
+- **From Clipboard:** copy the whole key block first, or the key's file in Finder.
+- **From File…:** text (`.asc`) and binary (`.gpg`, `.pgp`) keys both work. If
+  the panel closes while you choose, open it again: the key is waiting there.
+
+MailGPG shows the key's name, every address, fingerprint and expiry, and adds it
+only when you click **Import Key**. It warns when you already have a different
+key for one of the addresses. A key you already have is updated. Importing marks
+nothing as verified and doesn't change which key is accepted for an address:
+compare the fingerprint with the person, then verify the key in the list.
+
+A secret key is refused, and so is more than one key at a time; import your own
+key with `gpg` as in the setup above.
+
 ## Revoked and replaced keys
 
 Once a week the helper checks the keys of the people you have encrypted mail

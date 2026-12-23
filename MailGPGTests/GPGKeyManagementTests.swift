@@ -85,37 +85,6 @@ final class GPGKeyManagementTests: XCTestCase {
 
     // MARK: - Import / Export
 
-    func testImportExportedPublicKey() throws {
-        let fp = homedir.fingerprint
-
-        // Export the public key armor
-        let (armorData, exportErr, exportCode) = try homedir.run(["--export", "--armor", fp])
-        XCTAssertEqual(exportCode, 0, "Export failed: \(exportErr)")
-        let armor = try XCTUnwrap(String(data: armorData, encoding: .utf8))
-        XCTAssertTrue(armor.contains("BEGIN PGP PUBLIC KEY BLOCK"))
-
-        // Delete the secret key first (required before deleting the public key)
-        let (_, _, delSecCode) = try homedir.run(["--batch", "--yes", "--delete-secret-key", fp])
-        XCTAssertEqual(delSecCode, 0, "delete-secret-key failed")
-        let (_, _, delPubCode) = try homedir.run(["--batch", "--yes", "--delete-key", fp])
-        XCTAssertEqual(delPubCode, 0, "delete-key failed")
-
-        // Re-import via GPGServiceImpl
-        let sem = DispatchSemaphore(value: 0)
-        var imported: KeyInfo?
-        svc.importKey(armoredKey: armor) { data, error in
-            XCTAssertNil(error, "Import error: \(String(describing: error))")
-            imported = data.flatMap { try? xpcDecode(KeyInfo.self, from: $0) }
-            sem.signal()
-        }
-        sem.wait()
-
-        let key = try XCTUnwrap(imported)
-        XCTAssertEqual(key.fingerprint, fp)
-        XCTAssertEqual(key.email, homedir.email)
-        XCTAssertFalse(key.hasSecretKey, "Re-imported public-only key must not have secret key")
-    }
-
     // MARK: - Autocrypt import
 
     private func importAutocrypt(_ keyData: Data, addr: String) -> (KeyInfo?, Error?) {

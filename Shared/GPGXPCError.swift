@@ -23,6 +23,12 @@ enum GPGXPCError: Int, Error {
     case keyNotFound        = 4
     /// JSON encoding or decoding failed on one side of the bridge.
     case encodingFailed     = 5
+    /// The data to import holds no public key.
+    case noKey              = 6
+    /// The data to import holds a secret key.
+    case secretKey          = 7
+    /// The data to import holds more than one key.
+    case severalKeys        = 8
 
     /// What the extension tells the user when it cannot reach the helper.
     static let hostAppNotRunningMessage = "The MailGPG helper is not running. Open MailGPG.app once to start it; "

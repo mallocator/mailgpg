@@ -311,12 +311,60 @@ extension GPGServiceImpl {
         }
     }
 
-    func importKey(armoredKey: String,
-                   reply: @escaping (Data?, Error?) -> Void) {
-        guard let keyData = armoredKey.data(using: .utf8) else {
-            reply(nil, GPGXPCError.make(.encodingFailed)); return
+    func previewKey(keyData: Data, reply: @escaping (Data?, Error?) -> Void) {
+        do {
+            let (key, addresses) = try singlePublicKey(in: keyData)
+            let (out, stderr, code) = try gpg(["--list-keys", "--with-colons", "--fixed-list-mode"])
+            guard code == 0 else {
+                throw GPGXPCError.make(.gpgFailed, message: "gpg list-keys failed: \(stderr)")
+            }
+            let known = parseColonOutput(String(gpgOutput: out), wantSecretKeys: false)
+            let others = known.filter { $0.fingerprint != key.fingerprint }.flatMap { other in
+                // `emails` is empty once every user ID expired or was revoked; `email` still names one.
+                addresses.filter { address in
+                    !address.contains("\u{FFFD}")
+                        && (other.emails + [other.email.lowercased()]).contains(address.lowercased())
+                }
+                .map { KeyImportPreview.OtherKey(keyID: other.keyID, address: $0) }
+            }
+            reply(try xpcEncode(KeyImportPreview(
+                key: key, addresses: addresses,
+                isUpdate: known.contains { $0.fingerprint == key.fingerprint },
+                otherKeys: others)), nil)
+        } catch {
+            reply(nil, error as NSError)
         }
-        importKeys(keyData: keyData, reply: reply)
+    }
+
+    func importKey(keyData: Data, fingerprint: String, reply: @escaping (Data?, Error?) -> Void) {
+        do {
+            guard try singlePublicKey(in: keyData).key.fingerprint == fingerprint else {
+                throw GPGXPCError.make(.gpgFailed, message: "This is not the key that was shown.")
+            }
+            importKeys(keyData: keyData, reply: reply)
+        } catch {
+            reply(nil, error as NSError)
+        }
+    }
+
+    /// The one public key in `keyData` and every address on it, as gpg would
+    /// import them: gpg leaves out user IDs the key didn't sign itself.
+    private func singlePublicKey(in keyData: Data) throws -> (key: KeyInfo, addresses: [String]) {
+        let (out, _, _) = try gpg(
+            ["--batch", "--show-keys", "--with-colons", "--fixed-list-mode"], input: keyData)
+        let listing = String(gpgOutput: out)
+        try checkSinglePublicKey(listing)
+        guard let key = parseColonOutput(listing, wantSecretKeys: false).first else {
+            throw GPGXPCError.make(.noKey, message: "The key has no user ID")
+        }
+        var addresses: [String] = []
+        for line in listing.components(separatedBy: "\n") {
+            let fields = line.components(separatedBy: ":")
+            guard fields[0] == "uid", fields.count > 9, key.isRevoked || fields[1] != "r" else { continue }
+            let address = parseUID(unescapeColonField(fields[9])).email
+            if !address.isEmpty, !addresses.contains(address) { addresses.append(address) }
+        }
+        return (key, addresses)
     }
 
     /// Export a public key in binary form for Autocrypt `keydata`.
@@ -355,7 +403,7 @@ extension GPGServiceImpl {
             guard showCode == 0 else {
                 throw GPGXPCError.make(.gpgFailed, message: "gpg show-keys failed: \(showErr)")
             }
-            try checkAutocryptKeyListing(String(gpgOutput: shown))
+            try checkSinglePublicKey(String(gpgOutput: shown))
             importKeys(keyData: keyData,
                        extraArgs: ["--import-filter", "keep-uid=mbox = \(addr)"],
                        reply: reply)
@@ -378,14 +426,19 @@ extension GPGServiceImpl {
     }
 
     /// Accept a `--show-keys --with-colons` listing only when it holds exactly
-    /// one key and that key is public.
-    func checkAutocryptKeyListing(_ listing: String) throws {
+    /// one key and that key is public. A revocation on its own (`rvs`) can be
+    /// for any key in the keyring, so it counts as another one.
+    func checkSinglePublicKey(_ listing: String) throws {
         let records = listing.split(separator: "\n").map { $0.prefix { $0 != ":" } }
         guard !records.contains("sec"), !records.contains("ssb") else {
-            throw GPGXPCError.make(.gpgFailed, message: "Autocrypt keydata holds a secret key")
+            throw GPGXPCError.make(.secretKey, message: "The data holds a secret key")
         }
-        guard records.filter({ $0 == "pub" }).count == 1 else {
-            throw GPGXPCError.make(.gpgFailed, message: "Autocrypt keydata must hold exactly one key")
+        let keys = records.count { $0 == "pub" }
+        guard keys > 0 else {
+            throw GPGXPCError.make(.noKey, message: "The data holds no public key")
+        }
+        guard keys == 1, !records.contains("rvs") else {
+            throw GPGXPCError.make(.severalKeys, message: "The data holds more than one key")
         }
     }
 
