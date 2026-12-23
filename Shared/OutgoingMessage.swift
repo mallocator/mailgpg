@@ -135,15 +135,17 @@ nonisolated enum OutgoingMessage {
     ///
     /// The message UUID alone made a failed send that the user then edited,
     /// re-addressed or switched to unencrypted go out as the old ciphertext.
-    /// Everything that decides the output is in the key: the flags, the
-    /// addresses (Bcc is not in the headers), the fingerprints and the
-    /// message itself, minus the headers that differ between Mail's calls.
-    static func cacheKey(messageUUID: String?, shouldSign: Bool, shouldEncrypt: Bool,
+    /// Everything that decides the output is in the key: the fingerprint that
+    /// signs (nil for unsigned mail), whether to encrypt, "Hide subject line"
+    /// (which only encrypted mail follows), the addresses (Bcc is not in the
+    /// headers), the fingerprints encrypted to, the Sent copy's among them, and
+    /// the message itself, minus the headers that differ between Mail's calls.
+    static func cacheKey(messageUUID: String?, signer: String?, shouldEncrypt: Bool, hidesSubject: Bool,
                          addresses: [String], recipients: Recipients, rawData: Data) -> String? {
         guard let messageUUID else { return nil }
         return [
             messageUUID,
-            "sign=\(shouldSign)", "encrypt=\(shouldEncrypt)",
+            "sign=\(signer ?? "")", "encrypt=\(shouldEncrypt)", "hideSubject=\(shouldEncrypt && hidesSubject)",
             addresses.sorted().joined(separator: ","),
             recipients.visible.sorted().joined(separator: ","),
             recipients.hidden.sorted().joined(separator: ","),

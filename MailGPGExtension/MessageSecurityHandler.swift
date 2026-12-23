@@ -52,13 +52,33 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
     /// Serializes access to `encodeCache`.
     private let cacheLock = NSLock()
 
-    /// What decoding a message asks of the helper app. Tests pass their own.
+    /// What decoding and encoding a message ask of the helper app and the
+    /// settings. Tests pass their own.
     struct Helper: Sendable {
         var decrypt: @Sendable (Data) async throws -> (plaintext: Data, status: SecurityStatus) = {
             try await GPGService.shared.decrypt(data: $0)
         }
         var verify: @Sendable (Data, _ signature: Data) async throws -> SecurityStatus = {
             try await GPGService.shared.verify(data: $0, signature: $1)
+        }
+        var secretKeys: @Sendable () async throws -> [KeyInfo] = {
+            try await GPGService.shared.listSecretKeys()
+        }
+        var preferredKey: @Sendable () async -> String? = {
+            await GPGService.shared.getDefaultSigningKey()
+        }
+        var hidesSubject: @Sendable () -> Bool = { GPGService.shared.getProtectSubject() }
+        var sign: @Sendable (Data, _ signer: String) async throws -> Data = {
+            try await GPGService.shared.sign(data: $0, signerKeyID: $1)
+        }
+        var encrypt: @Sendable (Data, OutgoingMessage.Recipients) async throws -> Data = {
+            try await GPGService.shared.encrypt(
+                data: $0, recipientFingerprints: $1.visible, hiddenRecipientFingerprints: $1.hidden)
+        }
+        var signAndEncrypt: @Sendable (Data, _ signer: String, OutgoingMessage.Recipients) async throws -> Data = {
+            try await GPGService.shared.signAndEncrypt(
+                data: $0, signerKeyID: $1,
+                recipientFingerprints: $2.visible, hiddenRecipientFingerprints: $2.hidden)
         }
     }
 
@@ -295,35 +315,20 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
             }
         }
 
-        // Mail calls encode() more than once per message. The key holds
-        // everything that decides the output, so an edited, re-addressed or
-        // incomplete copy (MGP-26: a Send's first call has an empty text/plain
-        // part) is encoded afresh rather than handed another call's ciphertext.
-        let cacheKey = OutgoingMessage.cacheKey(
-            messageUUID: messageID,
-            shouldSign: shouldSign, shouldEncrypt: shouldEncrypt,
-            addresses: visibleAddresses + blindAddresses.map { "bcc:" + $0 },
-            recipients: recipients, rawData: body)
-        if let cached = cachedEncodeResult(for: cacheKey) {
-            log.info("encode: cache hit (\(body.count) bytes)")
-            completionHandler(cached)
-            return
-        }
-
-        Task {
+        Task { [helper, recipients] in
             do {
                 let encodedData: MEEncodedOutgoingMessage
 
                 // Look up the sender's secret key for signing and/or encrypting
                 // to the sender's own key (so the sent copy stays readable).
                 log.info("encode: fetching secret keys via XPC…")
-                let secretKeys = try await GPGService.shared.listSecretKeys()
+                let secretKeys = try await helper.secretKeys()
                 let usable = secretKeys.filter { $0.isUsable() }
                 log.info("encode: \(usable.count) usable key(s) of \(secretKeys.count) total")
 
                 // Signing must use the key that belongs to the From address;
                 // OutgoingMessage.signingKey says which of them.
-                let preferredFingerprint = await GPGService.shared.getDefaultSigningKey()
+                let preferredFingerprint = await helper.preferredKey()
                 let signerKey = OutgoingMessage.signingKey(
                     for: senderEmail, in: usable, preferred: preferredFingerprint)
                 if shouldSign && signerKey == nil {
@@ -341,7 +346,7 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
                 // decryptable. Without this, Mail's indexer calls decodedMessage on
                 // the sent message, decryption fails, and the error triggers a KVO
                 // re-entrancy crash in Mail.app.
-                var encryptFingerprints = recipients.visible
+                var recipients = recipients
                 if shouldEncrypt {
                     guard let sentCopyKey = OutgoingMessage.sentCopyKey(
                         for: senderEmail, in: usable, preferred: preferredFingerprint) else {
@@ -351,35 +356,46 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
                             encryptionError: OutgoingMessage.noSentCopyKeyError()))
                         return
                     }
-                    encryptFingerprints.append(sentCopyKey.fingerprint)
+                    recipients.visible.append(sentCopyKey.fingerprint)
                     log.info("encode: added own key to encryption recipients")
+                }
+
+                // Mail calls encode() more than once per message. The key holds
+                // everything that decides the output, so an edited, re-addressed or
+                // incomplete copy (MGP-26: a Send's first call has an empty text/plain
+                // part) is encoded afresh rather than handed another call's ciphertext.
+                // Looked up only now: the user's own keys are part of it.
+                let cacheKey = OutgoingMessage.cacheKey(
+                    messageUUID: messageID,
+                    signer: shouldSign ? signerKey?.fingerprint : nil, shouldEncrypt: shouldEncrypt,
+                    hidesSubject: helper.hidesSubject(),
+                    addresses: visibleAddresses + blindAddresses.map { "bcc:" + $0 },
+                    recipients: recipients, rawData: body)
+                if let cached = self.cachedEncodeResult(for: cacheKey) {
+                    log.info("encode: cache hit (\(body.count) bytes)")
+                    completionHandler(cached)
+                    return
                 }
 
                 if shouldSign, let signerKey {
                     log.info("encode: signing with selected sender key")
 
                     if shouldEncrypt {
-                        log.info("encode: sign+encrypt to \(encryptFingerprints.count) recipient(s), \(recipients.hidden.count) hidden")
+                        log.info("encode: sign+encrypt to \(recipients.visible.count) recipient(s), \(recipients.hidden.count) hidden")
                         encodedData = MEEncodedOutgoingMessage(
-                            rawData: try await GPGService.shared.signAndEncrypt(
-                                data: body, signerKeyID: signerKey.fingerprint,
-                                recipientFingerprints: encryptFingerprints,
-                                hiddenRecipientFingerprints: recipients.hidden),
+                            rawData: try await helper.signAndEncrypt(body, signerKey.fingerprint, recipients),
                             isSigned: true, isEncrypted: true)
                         log.info("encode: sign+encrypt succeeded")
                     } else {
                         encodedData = MEEncodedOutgoingMessage(
-                            rawData: try await GPGService.shared.sign(
-                                data: body, signerKeyID: signerKey.fingerprint),
+                            rawData: try await helper.sign(body, signerKey.fingerprint),
                             isSigned: true, isEncrypted: false)
                         log.info("encode: sign succeeded")
                     }
                 } else {
-                    log.info("encode: encrypt-only to \(encryptFingerprints.count) recipient(s), \(recipients.hidden.count) hidden")
+                    log.info("encode: encrypt-only to \(recipients.visible.count) recipient(s), \(recipients.hidden.count) hidden")
                     encodedData = MEEncodedOutgoingMessage(
-                        rawData: try await GPGService.shared.encrypt(
-                            data: body, recipientFingerprints: encryptFingerprints,
-                            hiddenRecipientFingerprints: recipients.hidden),
+                        rawData: try await helper.encrypt(body, recipients),
                         isSigned: false, isEncrypted: true)
                     log.info("encode: encrypt succeeded")
                 }

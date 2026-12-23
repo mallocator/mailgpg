@@ -256,10 +256,10 @@ final class OutgoingMessageTests: XCTestCase {
 
     private let message = Data("From: me@x\r\nTo: a@x\r\nSubject: Hi\r\nDate: Mon, 1 Jan 2026\r\n\r\nBody\r\n".utf8)
 
-    private func key(uuid: String? = "U1", sign: Bool = true, encrypt: Bool = true,
+    private func key(uuid: String? = "U1", signer: String? = "ME", encrypt: Bool = true,
                      addresses: [String] = ["a@x"], recipients: Recipients = Recipients(visible: ["FA"]),
                      rawData: Data? = nil) -> String? {
-        OutgoingMessage.cacheKey(messageUUID: uuid, shouldSign: sign, shouldEncrypt: encrypt,
+        OutgoingMessage.cacheKey(messageUUID: uuid, signer: signer, shouldEncrypt: encrypt, hidesSubject: false,
                                  addresses: addresses, recipients: recipients, rawData: rawData ?? message)
     }
 
@@ -310,7 +310,7 @@ final class OutgoingMessageTests: XCTestCase {
 
     func testToggledFlagsChangeTheKey() {
         XCTAssertNotEqual(key(), key(encrypt: false))
-        XCTAssertNotEqual(key(), key(sign: false))
+        XCTAssertNotEqual(key(), key(signer: nil))
     }
 
     func testMessageWithoutHeaderEndHashesEverything() {

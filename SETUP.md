@@ -396,8 +396,10 @@ encrypt to.
 
 **Encode cache** — keyed on the message UUID alone, so after a failed send an
 edit, a new recipient or toggling encryption still sent the old ciphertext. The
-key now includes the flags, the addresses, the fingerprints and a hash of the
-message without `Date`, `Message-Id` and `X-Apple-*`. A Send runs gpg twice,
+key now includes the key that signs, whether to encrypt, "Hide subject line" (for
+encrypted mail), the addresses, the fingerprints encrypted to (the Sent copy's own
+key among them) and a hash of the message without `Date`, `Message-Id` and
+`X-Apple-*`. So each `encode` call lists the secret keys first. A Send runs gpg twice,
 deliberately: Mail's first `encode` call has an empty text/plain part, the
 second (the one that goes out) the full text, so the first result must not be
 reused (checked 2026-11-15, MGP-26). It keeps the newest 8 results: Mail doesn't
