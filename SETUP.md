@@ -334,7 +334,8 @@ key now includes the flags, the addresses, the fingerprints and a hash of the
 message without `Date`, `Message-Id` and `X-Apple-*`. A Send runs gpg twice,
 deliberately: Mail's first `encode` call has an empty text/plain part, the
 second (the one that goes out) the full text, so the first result must not be
-reused (checked 2026-11-15, MGP-26).
+reused (checked 2026-11-15, MGP-26). It keeps the newest 8 results: Mail doesn't
+report every closed compose window, so clearing it with the last one isn't enough.
 
 **Nothing to encode** — with no message data and signing or encryption on,
 `encode` returned neither a message nor an error, and Mail presumably sent the

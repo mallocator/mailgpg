@@ -12,6 +12,10 @@ import SwiftUI
 final class ComposeStateStore: @unchecked Sendable {
     static let shared = ComposeStateStore()
 
+    /// Mail doesn't report every closed window (MGP-105), so states stay until
+    /// the extension restarts. That is harmless: each holds only recipients'
+    /// key details and a header of some kilobytes, no message. Dropping old ones
+    /// would make a window left open for long refuse to encrypt.
     private var states: [UUID: ComposeSessionState] = [:]
     /// The dictionary is written from Mail's compose callbacks and read from
     /// the async recipient-annotation task and from the security handler, which

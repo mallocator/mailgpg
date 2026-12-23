@@ -25,7 +25,10 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
     /// get the old ciphertext back. Auto-saves skip GPG (see `encode`). A Send
     /// still runs GPG twice: Mail's first call carries an empty text/plain part
     /// and its second, the one that goes out, the full text, so the two cannot
-    /// share a result (MGP-26).
+    /// share a result (MGP-26). Entries hold whole messages with attachments,
+    /// and Mail doesn't report every closed compose window (MGP-105), so
+    /// `clearUUIDCache` may never run: the limit is what bounds the memory. It
+    /// leaves room for several messages sent at once.
     ///
     /// `decodeCache` is keyed by a hash of the message bytes, and only PGP
     /// messages ever reach it — see `decodedMessage` on why detection comes
@@ -37,7 +40,8 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
     /// because the first entry to land won. Hashing the content cannot collide
     /// across different messages, and when the bytes differ by so much as a
     /// header the worst case is a cache miss and a real decrypt.
-    private var encodeCache: [String: MEMessageEncodingResult] = [:]
+    static let encodeCacheLimit = 8
+    private var encodeCache = BoundedEntries<MEMessageEncodingResult>(limit: encodeCacheLimit)
     /// Mail calls decodedMessage() from multiple threads concurrently; the
     /// cache also tracks the decodes still running, so those calls share one
     /// GPG decrypt of the same 17 MB message instead of starting one each.
@@ -55,16 +59,16 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
-    private func cachedEncodeResult(for key: String?) -> MEMessageEncodingResult? {
+    func cachedEncodeResult(for key: String?) -> MEMessageEncodingResult? {
         guard let key else { return nil }
         cacheLock.lock()
         defer { cacheLock.unlock() }
         return encodeCache[key]
     }
 
-    private func storeEncodeResult(_ result: MEMessageEncodingResult, for key: String) {
+    func storeEncodeResult(_ result: MEMessageEncodingResult, for key: String) {
         cacheLock.lock()
-        encodeCache[key] = result
+        encodeCache.insert(result, for: key)
         cacheLock.unlock()
     }
 

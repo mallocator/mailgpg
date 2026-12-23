@@ -3,6 +3,34 @@
 
 import Foundation
 
+/// A dictionary that keeps the newest `limit` entries. Not thread-safe: its
+/// owner holds a lock.
+nonisolated struct BoundedEntries<Value> {
+    private let limit: Int
+    private var entries: [String: Value] = [:]
+    /// Keys of `entries`, oldest first.
+    private var order: [String] = []
+
+    init(limit: Int) { self.limit = limit }
+
+    subscript(key: String) -> Value? { entries[key] }
+
+    mutating func insert(_ value: Value, for key: String) {
+        if entries[key] == nil {
+            order.append(key)
+            while order.count > limit {
+                entries.removeValue(forKey: order.removeFirst())
+            }
+        }
+        entries[key] = value
+    }
+
+    mutating func removeAll() {
+        entries.removeAll()
+        order.removeAll()
+    }
+}
+
 /// The extension's decode results, keyed by message content, plus the decodes
 /// still running.
 ///
@@ -40,20 +68,17 @@ nonisolated final class DecodeCache<Value>: @unchecked Sendable {
         }
     }
 
-    private let limit: Int
     private let timeout: TimeInterval
-    /// Guards the three below.
+    /// Guards the two below.
     private let lock = NSLock()
     /// Entries hold decrypted plaintext, so the cache is bounded: unbounded
     /// growth would keep every message you ever opened in memory, in the clear,
     /// until Mail quit.
-    private var entries: [String: Value] = [:]
-    /// Keys of `entries`, oldest first.
-    private var order: [String] = []
+    private var entries: BoundedEntries<Value>
     private var running: [String: Pending] = [:]
 
     init(limit: Int, timeout: TimeInterval) {
-        self.limit = limit
+        entries = BoundedEntries(limit: limit)
         self.timeout = timeout
     }
 
@@ -62,14 +87,11 @@ nonisolated final class DecodeCache<Value>: @unchecked Sendable {
     }
 
     func store(_ value: Value, for key: String) {
-        lock.withLock { insert(value, for: key) }
+        lock.withLock { entries.insert(value, for: key) }
     }
 
     func removeAll() {
-        lock.withLock {
-            entries.removeAll()
-            order.removeAll()
-        }
+        lock.withLock { entries.removeAll() }
     }
 
     /// The cached result for `key`, or the result of `work`, run at most once
@@ -101,23 +123,12 @@ nonisolated final class DecodeCache<Value>: @unchecked Sendable {
                 // Cache and in-flight table change together, so a new caller
                 // finds the result in one or the other.
                 self.lock.withLock {
-                    if case .success(let value?) = result { self.insert(value, for: key) }
+                    if case .success(let value?) = result { self.entries.insert(value, for: key) }
                     self.running[key] = nil
                 }
                 pending.finish(result)
             }
         }
         return try pending.wait(timeout: timeout)
-    }
-
-    /// Caller holds `lock`.
-    private func insert(_ value: Value, for key: String) {
-        if entries[key] == nil {
-            order.append(key)
-            while order.count > limit {
-                entries.removeValue(forKey: order.removeFirst())
-            }
-        }
-        entries[key] = value
     }
 }

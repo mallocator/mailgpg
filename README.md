@@ -247,7 +247,7 @@ The app registers its own launch agent with `SMAppService` instead of the cask
 writing one, which Homebrew 7's sandboxed cask steps can no longer start.
 
 Performance: PGP detection runs before hashing so plaintext mail costs almost
-nothing, the decode cache is bounded, `gpg --card-status` no longer runs on
+nothing, the caches of decoded and sent messages are bounded, `gpg --card-status` no longer runs on
 every send, and one stuck XPC call or gpg run no longer stalls Mail's viewer for
 every message.
 
