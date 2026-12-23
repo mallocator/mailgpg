@@ -327,8 +327,9 @@ refused only recipients marked as missing, loading or changed, so an address
 added just before Send, with no status entry yet, went out without its key, and
 with no compose state at all the message was encrypted to the sender alone or
 to another window's recipients. Every To, Cc and Bcc address now needs a key the
-compose window resolved, and only the window's own state counts: the
-single-window fallback still decides what is offered, never whom to encrypt to.
+compose window resolved, and only the window's own state counts: what is
+offered goes by address (see "When PGP is offered at all"), never whom to
+encrypt to.
 
 **Encode cache** — keyed on the message UUID alone, so after a failed send an
 edit, a new recipient or toggling encryption still sent the old ciphertext. The
@@ -443,15 +444,10 @@ A greyed-out button keeps its saved position: the next message to someone with
 evidence and a key starts with encryption on again. With the policy off,
 encryption also stays on for people without a key, and the send is refused.
 
-Two limits of the policy:
-
-- The buttons grey out late. While the key lookup runs, both are offered, and
-  Mail asks again only after a later change to the message. That took about
-  10 seconds with encryption off, and 30 to 60 seconds and a second edit with it
-  on, because the lookup then also goes online.
-- It works only for the first compose window after Mail starts (MGP-105). Mail
-  did not report closed windows as closed, so from the second one on the
-  extension cannot tell which window a message belongs to and offers both.
+One limit of the policy: the buttons grey out late. While the key lookup runs,
+both are offered, and Mail asks again only after a later change to the message.
+That took about 10 seconds with encryption off, and 30 to 60 seconds and a
+second edit with it on, because the lookup then also goes online.
 
 Measured on macOS 27.2.1 in a VM, with test keys, a local mail server and the
 buttons read through accessibility.
