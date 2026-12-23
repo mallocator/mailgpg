@@ -41,9 +41,12 @@ extension GPGServiceImpl {
     ///
     /// Lookup order:
     ///   1. Local keyring by email (fast, no network)
-    ///   2. WKD + default keyserver by email (`--locate-keys`)
-    ///   3. Each extra keyserver by email (`--locate-keys --keyserver <url>`)
+    ///   2. Web Key Directory by email
+    ///   3. Each configured keyserver by email
     ///
+    /// Steps 2 and 3 use `--locate-external-keys` with `nodefault`: otherwise
+    /// gpg answers from the keyring with the expired key step 1 rejected, and
+    /// asks nobody for the renewed one.
     /// Returns the best usable key found, or `nil` if none was found.
     /// Keys are auto-imported by GPG on steps 2 and 3. `forEncryption` skips keys
     /// without a usable encryption subkey in the lookups by address. `onImport`
@@ -91,13 +94,11 @@ extension GPGServiceImpl {
             // hit says the recipient's own mail domain publishes this key for
             // this address right now; a keyserver hit says only that somebody
             // uploaded it at some point.
-            let (wkdOut, _, wkdCode) = try locate([
-                "--locate-keys",
-                "--auto-key-locate", "wkd",
+            let (wkdOut, _, wkdCode) = try locate(mailDomainLookup + [
                 "--keyserver-options", "timeout=10",
                 "--no-auto-check-trustdb",
                 "--with-colons", "--fixed-list-mode",
-                "--", email
+                "--locate-external-keys", "--", email
             ])
             if wkdCode == 0, var key = usableKey(for: email, in:
                 parseColonOutput(String(gpgOutput: wkdOut), wantSecretKeys: false),
@@ -113,12 +114,11 @@ extension GPGServiceImpl {
             for ks in keyservers {
                 let (out, _, code) = try locate([
                     "--keyserver", ks,
-                    "--locate-keys",
-                    "--auto-key-locate", "keyserver",
+                    "--auto-key-locate", "clear,nodefault,keyserver",
                     "--keyserver-options", "timeout=10",
                     "--no-auto-check-trustdb",
                     "--with-colons", "--fixed-list-mode",
-                    "--", email
+                    "--locate-external-keys", "--", email
                 ])
                 guard code == 0, let key = usableKey(for: email, in:
                     parseColonOutput(String(gpgOutput: out), wantSecretKeys: false),

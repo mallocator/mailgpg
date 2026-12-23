@@ -26,9 +26,13 @@ final class KeyUpdateTests: XCTestCase {
         keyserver = try LocalKeyserver()
         domain = try LocalKeyserver()
         _ = try mine.run(["--batch", "--yes", "--delete-secret-and-public-key", mine.fingerprint])
+        try takeTheirKey()
+        store.recordEncryptedSend(to: address)
+    }
+
+    private func takeTheirKey() throws {
         _ = try mine.run(["--batch", "--import"], input: try export(theirs))
         store.pin(fingerprint: theirs.fingerprint, for: address)
-        store.recordEncryptedSend(to: address)
     }
 
     override func tearDownWithError() throws {
@@ -233,6 +237,75 @@ final class KeyUpdateTests: XCTestCase {
                 wait(for: [replied], timeout: 60)
             }
         }
+    }
+
+    // MARK: - Expired keys
+
+    /// Let their key expire, or only its `subkey`, and take the expired copy
+    /// into your keyring.
+    private func expireTheirKey(subkey: String? = nil) throws {
+        try setExpiry("seconds=1", subkey: subkey)
+        Thread.sleep(forTimeInterval: 2)
+        try takeTheirKey()
+    }
+
+    private func setExpiry(_ expiry: String, subkey: String?) throws {
+        let (_, stderr, code) = try theirs.run(
+            ["--batch", "--quick-set-expire", theirs.fingerprint, expiry] + (subkey.map { [$0] } ?? []))
+        XCTAssertEqual(code, 0, stderr)
+    }
+
+    /// The keyserver, then the mail domain, has the renewed key.
+    private func checkRenewal(subkey: String? = nil) throws {
+        for (server, viaWKD) in [(keyserver!, false), (domain!, true)] {
+            let asked = [domain.requests, keyserver.requests]
+            try expireTheirKey(subkey: subkey)
+            XCTAssertEqual(try status(service()), .notFound)
+            XCTAssertNotNil(encryptError(service()))
+            XCTAssertEqual([domain.requests, keyserver.requests], asked.map { $0 + 1 })
+
+            try setExpiry("0", subkey: subkey)
+            server.armoredKey = try armored(theirs)
+            let key = try XCTUnwrap(try lookup(service()))
+            XCTAssertEqual(key.fingerprint, theirs.fingerprint)
+            XCTAssertEqual(key.viaWKD, viaWKD)
+            XCTAssertEqual(try status(service()), .found)
+            XCTAssertNil(encryptError(service()))
+            server.armoredKey = nil
+        }
+    }
+
+    func testAnExpiredKeyIsRenewedByTheLookup() throws {
+        try checkRenewal()
+    }
+
+    func testAKeyWithAnExpiredEncryptionSubkeyIsRenewedByTheLookup() throws {
+        _ = try mine.run(["--batch", "--yes", "--delete-keys", theirs.fingerprint])
+        theirs = try TempGPGHomedir(signOnlyPrimary: true)
+        try takeTheirKey()
+        let (listing, _, _) = try theirs.run(["--list-keys", "--with-colons"])
+        let fingerprints = try XCTUnwrap(String(bytes: listing, encoding: .utf8)).split(separator: "\n")
+            .filter { $0.hasPrefix("fpr:") }
+            .map { String($0.split(separator: ":", omittingEmptySubsequences: false)[9]) }
+        XCTAssertEqual(fingerprints.count, 2)
+        try checkRenewal(subkey: fingerprints.last)
+    }
+
+    func testAnotherKeyFoundForAnExpiredPinnedOneStopsTheSend() throws {
+        let new = try TempGPGHomedir()
+        try expireTheirKey()
+        keyserver.armoredKey = try armored(new)
+
+        XCTAssertEqual(try lookup(service())?.fingerprint, new.fingerprint)
+        XCTAssertEqual(try status(service()), .keyChanged)
+        XCTAssertEqual(store.pinnedFingerprint(for: address), theirs.fingerprint)
+    }
+
+    func testAUsableKeyIsLookedUpWithoutAskingAnybody() throws {
+        keyserver.armoredKey = try armored(theirs)
+        domain.armoredKey = try armored(theirs)
+        XCTAssertEqual(try status(service()), .found)
+        XCTAssertEqual([domain.requests, keyserver.requests], [0, 0])
     }
 
     // MARK: - What is asked, and when

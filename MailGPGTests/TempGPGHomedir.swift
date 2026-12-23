@@ -26,7 +26,9 @@ final class TempGPGHomedir {
     /// Email address used for the test key.
     let email = "mailgpg-test@example.com"
 
-    init() throws {
+    /// The primary key can encrypt too, unless `signOnlyPrimary`: then only
+    /// the subkey can, as in the keys gpg makes by default.
+    init(signOnlyPrimary: Bool = false) throws {
         // Use /tmp (not NSTemporaryDirectory) to keep the path short.
         // macOS Unix domain socket paths are limited to ~104 chars.
         // NSTemporaryDirectory() resolves to /var/folders/…/T/ (~60 chars),
@@ -45,7 +47,7 @@ final class TempGPGHomedir {
             toFile: url.appendingPathComponent("gpg-agent.conf").path,
             atomically: true, encoding: .utf8)
 
-        fingerprint = try generateTestKey()
+        fingerprint = try generateTestKey(signOnlyPrimary: signOnlyPrimary)
     }
 
     deinit {
@@ -55,13 +57,13 @@ final class TempGPGHomedir {
 
     // MARK: - Setup helpers
 
-    private func generateTestKey() throws -> String {
+    private func generateTestKey(signOnlyPrimary: Bool) throws -> String {
         let batch = """
             %echo Generating MailGPG integration-test key
             Key-Type: RSA
-            Key-Length: 2048
+            Key-Length: 2048\(signOnlyPrimary ? "\nKey-Usage: sign" : "")
             Subkey-Type: RSA
-            Subkey-Length: 2048
+            Subkey-Length: 2048\(signOnlyPrimary ? "\nSubkey-Usage: encrypt" : "")
             Name-Real: MailGPG Test
             Name-Email: \(email)
             Expire-Date: 0

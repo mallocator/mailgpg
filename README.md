@@ -193,6 +193,10 @@ What it finds:
 
 It never accepts a new key by itself.
 
+Writing to someone whose key has expired, or can no longer encrypt, also asks
+their mail domain and your keyservers, by address, whether they published a
+renewed one. A usable key is never looked up this way.
+
 ## Options
 
 All three live in the compose panel and are off, or conservative, by default.
