@@ -22,32 +22,47 @@ ls -l "$(brew --prefix)/bin/pinentry-mac"
 
 ## 2. Get the key out of 1Password
 
-If the key is stored as a document/attachment, use the 1Password app: open the
-item, download the attachment, and note where it landed. If you have the CLI
-signed in, this is faster — replace the item name with yours:
+With the 1Password CLI signed in, pipe the key straight into gpg, so that no copy
+of it lands on disk. Find the item, then look at what it holds without importing
+it; replace the item name with yours:
 
 ```bash
 op item list --categories "Secure Note,Document" | grep -i pgp
-op document get "<item name>" --out-file ~/Desktop/secret.asc
+op document get "<item name>" | gpg --show-keys
 ```
 
 If the key is stored as a plain text field rather than a document:
 
 ```bash
-op read "op://Private/<item name>/private key" > ~/Desktop/secret.asc
+op read "op://Private/<item name>/private key" | gpg --show-keys
 ```
 
-Sanity-check that you got a private key and not a public one — the first line
-must say PRIVATE:
+The key's line must start with `sec` (`sec#` is fine here). `pub` means you got
+the public key only.
+
+Without the CLI, open the item in the 1Password app, download the attachment and
+check the file the same way:
 
 ```bash
-head -1 ~/Desktop/secret.asc
+gpg --show-keys ~/Downloads/<file>
 ```
 
 ## 3. Import it into the keyring
 
+Run the line that matches section 2. gpg asks for the key's passphrase; without
+`GPG_TTY` it cannot ask while it reads from a pipe, and the import fails with
+"Inappropriate ioctl for device".
+
 ```bash
-gpg --import ~/Desktop/secret.asc
+export GPG_TTY=$(tty)
+op document get "<item name>" | gpg --import                      # a document
+op read "op://Private/<item name>/private key" | gpg --import     # a text field
+gpg --import ~/Downloads/<file>                                   # a downloaded file
+```
+
+Then list it:
+
+```bash
 gpg --list-secret-keys --keyid-format=long
 ```
 
@@ -61,11 +76,16 @@ echo "${FPR}:6:" | gpg --import-ownertrust
 gpg --check-trustdb
 ```
 
-Then shred the transfer copy:
+If you downloaded a file, delete it now:
 
 ```bash
-rm -P ~/Desktop/secret.asc
+rm ~/Downloads/<file>
 ```
+
+Deleting is not wiping: the data can stay on the disk until it is overwritten,
+and iCloud, Time Machine or a snapshot may hold a copy. macOS has no command that
+reliably wipes a single file on an SSD. The key's passphrase and FileVault are
+what protect what is left.
 
 ## 4. Make the passphrase prompt work (and stop asking)
 

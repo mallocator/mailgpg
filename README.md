@@ -56,6 +56,7 @@ Coming from a phone: OpenKeychain's **Backup** produces an encrypted
 32-character backup code, or use the per-key export, which gives a plain `.asc`.
 
 ```bash
+export GPG_TTY=$(tty)                        # lets gpg ask for the passphrase when it reads from a pipe
 gpg --import secret.asc                      # or: gpg --decrypt backup.sec.pgp | gpg --import
 gpg --list-secret-keys --keyid-format=long   # note the 40-char fingerprint
 
