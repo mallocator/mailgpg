@@ -282,9 +282,12 @@ final class ParsingTests: XCTestCase {
         XCTAssertTrue(keys.isEmpty, "sec record must be ignored when wantSecretKeys=false")
     }
 
-    func testParseColonOutput_multipleTrustLevels() {
-        // Smoke-test all TrustLevel raw values round-trip through the parser
-        let levels: [(String, TrustLevel)] = [("?", .unknown), ("-", .none), ("m", .marginal), ("f", .full), ("u", .ultimate)]
+    /// Every letter gpg writes in the owner trust field; `-` and `q` both mean no value set.
+    func testParseColonOutput_ownerTrustLevels() {
+        let levels: [(String, TrustLevel)] = [
+            ("-", .unknown), ("q", .unknown), ("?", .unknown), ("", .unknown),
+            ("n", .none), ("m", .marginal), ("f", .full), ("u", .ultimate)
+        ]
         for (raw, expected) in levels {
             let output = """
                 pub:f:4096:1:AABBCCDD11223344:1600000000:::\(raw):
@@ -293,6 +296,23 @@ final class ParsingTests: XCTestCase {
                 """
             let keys = svc.parseColonOutput(output, wantSecretKeys: false)
             XCTAssertEqual(keys.first?.trustLevel, expected, "raw='\(raw)' should map to \(expected)")
+        }
+    }
+
+    /// The badges show `weakestValidity` and a signer's validity; `.none` and `.unknown` are both unverified there.
+    func testParseColonOutput_unverifiedValidityLevels() {
+        let levels: [(String, TrustLevel)] = [("-", .none), ("n", .none), ("q", .unknown)]
+        for (raw, expected) in levels {
+            // Full owner trust says nothing about the key itself.
+            let output = """
+                pub:\(raw):4096:1:AABBCCDD11223344:1600000000:::f:
+                fpr:::::::::AABBCCDD112233441122334411223344AABBCCDD:
+                uid:\(raw)::::1600000001::H::Test <test@example.com>:::::::::0:
+                """
+            let key = svc.parseColonOutput(output, wantSecretKeys: false)[0]
+            XCTAssertEqual(key.validity, expected, "raw='\(raw)'")
+            XCTAssertEqual(key.weakestValidity, expected, "raw='\(raw)'")
+            XCTAssertFalse(key.isTrusted(for: "test@example.com"), "raw='\(raw)'")
         }
     }
 

@@ -280,6 +280,25 @@ final class GPGKeyManagementTests: XCTestCase {
         XCTAssertEqual(key.trustLevel, .full, "Trust level should be .full after setTrust")
     }
 
+    /// MGP-110: a key you never touched has no owner trust, and both choices
+    /// that gpg writes with their own letters come back as chosen.
+    func testOwnerTrustOfImportedKeyIsNotSetUntilChosen() throws {
+        let email = "carol@example.com"
+        let fp = try addPublicKey(uid: "Carol <\(email)>", email: email)
+        // gpg trusts a key it generated; only one that comes from outside has no value.
+        let (exported, _, _) = try homedir.run(["--export", fp])
+        _ = try homedir.run(["--batch", "--yes", "--delete-keys", fp])
+        let (_, importErr, importCode) = try homedir.run(["--batch", "--import"], input: exported)
+        XCTAssertEqual(importCode, 0, "Import failed: \(importErr)")
+        func ownerTrust() throws -> TrustLevel { try XCTUnwrap(localListing(email).first).trustLevel }
+
+        XCTAssertEqual(try ownerTrust(), .unknown, "Freshly imported")
+        for level in [TrustLevel.none, .unknown] {
+            XCTAssertNil(wait { done in svc.setTrust(fingerprint: fp, level: level.rawValue) { done($0) } })
+            XCTAssertEqual(try ownerTrust(), level, "After choosing \(level.displayName)")
+        }
+    }
+
     func testSetTrustRejectsInvalidFingerprint() {
         let error = wait { done in
             svc.setTrust(fingerprint: "DEADBEEF\nAABBCCDD112233441122334411223344AABBCCDD",

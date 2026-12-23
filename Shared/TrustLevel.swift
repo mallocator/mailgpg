@@ -11,13 +11,16 @@ import Foundation
 /// - **Calculated validity** (field 1): whether GPG considers a key valid, based on
 ///   local signatures (`lsign`) and web-of-trust calculations. Stored in `KeyInfo.validity`.
 ///
+/// The raw values are what XPC carries. gpg's `n` reads as `.none`, and its `-`
+/// as `.none` for validity but `.unknown` for owner trust, where it means not set.
+///
 /// Ordered weakest to strongest.
 enum TrustLevel: String, Codable, CaseIterable, Comparable {
-    case unknown  = "?"   // GPG: ?
-    case none     = "-"   // GPG: -
-    case marginal = "m"   // GPG: m
-    case full     = "f"   // GPG: f
-    case ultimate = "u"   // GPG: u
+    case unknown  = "?"
+    case none     = "-"
+    case marginal = "m"
+    case full     = "f"
+    case ultimate = "u"
 
     /// Label used in the owner-trust picker.
     var displayName: String {

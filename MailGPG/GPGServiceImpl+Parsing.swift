@@ -72,7 +72,8 @@ extension GPGServiceImpl {
                 keyID:       fingerprint.count >= 8 ? String(fingerprint.suffix(8)) : keyID,
                 email:       display.email,
                 name:        display.name,
-                trustLevel:  level(ownertrust),
+                // As owner trust `-` means no value set, as validity not verified.
+                trustLevel:  ownertrust == "-" ? .unknown : level(ownertrust),
                 validity:    level(validity),
                 hasSecretKey: wantSecretKeys || ownKeyIDs.contains(keyID),
                 expiresAt:   expiryDate,
