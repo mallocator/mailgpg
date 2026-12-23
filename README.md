@@ -291,7 +291,7 @@ to as hidden recipients rather than being disclosed to everyone.
 Correctness fixes: the decode cache is keyed on message content rather than on
 headers two messages can share — which made Mail render one message's plaintext
 in place of another's; the signing key is chosen by the From address and, where
-several keys carry it, the newest; a signed message that quotes an encrypted
+several keys carry it, the newest that can still sign; a signed message that quotes an encrypted
 block is verified instead of being taken for encrypted; a signature inside an
 encrypted message (as mutt and KMail send it) is verified, and an encrypted
 message inside a signature is decrypted; inline-PGP mail keeps its attachments

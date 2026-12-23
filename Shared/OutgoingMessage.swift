@@ -172,12 +172,14 @@ nonisolated enum OutgoingMessage {
     ///
     /// gpg refuses the whole message when one recipient key cannot encrypt, so
     /// a signing key without a usable encryption subkey is passed over: for
-    /// another key carrying the From address, chosen as `signingKey` does, else
-    /// for any other of the user's keys.
+    /// another key carrying the From address, one that signs before one that
+    /// can only encrypt, else for any other of the user's keys.
     static func sentCopyKey(for sender: String, in keys: [KeyInfo], preferred: String?,
                             at date: Date = Date()) -> KeyInfo? {
         let encrypting = keys.filter { $0.isUsable(at: date) && $0.canEncrypt }
-        return signingKey(for: sender, in: encrypting, preferred: preferred, at: date) ?? encrypting.first
+        return signingKey(for: sender, in: encrypting, preferred: preferred, at: date)
+            ?? preferredOrNewest(encrypting.filter { $0.emails.contains(sender) }, preferred: preferred)
+            ?? encrypting.first
     }
 
     /// The error for an encrypted mail when `sentCopyKey` finds no key.
@@ -189,7 +191,8 @@ nonisolated enum OutgoingMessage {
 
     /// Which of the secret `keys` signs mail from `sender`.
     ///
-    /// Only a usable key carrying the From address qualifies. Falling back to
+    /// Only a usable key carrying the From address qualifies, and only one gpg
+    /// can sign with, also when it is the preferred one. Falling back to
     /// whatever key is first in the keyring would sign outgoing mail with an
     /// unrelated identity, silently.
     ///
@@ -204,9 +207,38 @@ nonisolated enum OutgoingMessage {
     /// GPG lists them in no dependable order.
     static func signingKey(for sender: String, in keys: [KeyInfo], preferred: String?,
                            at date: Date = Date()) -> KeyInfo? {
-        let matching = keys.filter { $0.isUsable(at: date) && $0.emails.contains(sender) }
-        return matching.first { $0.fingerprint == preferred }
-            ?? matching.max { ($0.createdAt ?? .distantPast) < ($1.createdAt ?? .distantPast) }
+        preferredOrNewest(keys.filter {
+            $0.isUsable(at: date) && $0.signing == .available && $0.emails.contains(sender)
+        }, preferred: preferred)
+    }
+
+    private static func preferredOrNewest(_ keys: [KeyInfo], preferred: String?) -> KeyInfo? {
+        keys.first { $0.fingerprint == preferred }
+            ?? keys.max { ($0.createdAt ?? .distantPast) < ($1.createdAt ?? .distantPast) }
+    }
+
+    /// Why `signingKey` finds none of the secret `keys` for `sender`, in words
+    /// for the compose panel and the send's error.
+    ///
+    /// gpg marks every user ID of an expired or revoked key the same way, so
+    /// such a key has no `emails`; only its first address, `email`, is left to
+    /// recognise it by. Reached at another address it gets the general reason.
+    static func noSigningKeyReason(for sender: String, in keys: [KeyInfo], at date: Date = Date()) -> String {
+        if sender.isEmpty { return "The message has no From address." }
+        let live = keys.filter { $0.isUsable(at: date) && $0.emails.contains(sender) }
+        if live.contains(where: { $0.signing == .expired }) {
+            return "The signing subkey of your key for \(sender) has expired."
+        }
+        let unusable = keys.filter {
+            !$0.isUsable(at: date) && ($0.emails.contains(sender) || $0.email.lowercased() == sender)
+        }
+        // An expired key can be renewed, a revoked one can't: name the one to act on.
+        if unusable.contains(where: { !$0.isRevoked }) { return "Your key for \(sender) has expired." }
+        if live.contains(where: { $0.signing == .missing }) {
+            return "Your key for \(sender) has no signing subkey usable on this Mac."
+        }
+        if !unusable.isEmpty { return "Your key for \(sender) was revoked." }
+        return "No usable secret key for \(sender)."
     }
 
     /// The status cached for the Sent copy of `message`: what decoding the

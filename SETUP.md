@@ -395,6 +395,14 @@ report every closed compose window, so clearing it with the last one isn't enoug
 `encode` returned neither a message nor an error, and Mail presumably sent the
 plaintext. It now returns an error.
 
+**A key that can't sign is never chosen** (`signingKey` in
+`Shared/OutgoingMessage.swift`): a key whose signing subkey expired lists as
+valid, but gpg refuses to sign with it. Another key for the address signs
+instead, also when the first is the preferred one. With none left, the compose
+panel and the send's error say why. The Autocrypt header names the key that
+signs; the Sent copy can still use a key that only encrypts. Tested with real
+`gpg`, not tried in Mail.
+
 Checked in Mail 16.0 on 2026-11-15: a Cc typed and sent at once went out
 encrypted to it too; its key resolved before `encode`, so "Still looking up
 keys" did not appear. Send Later encodes when you press Schedule, while the

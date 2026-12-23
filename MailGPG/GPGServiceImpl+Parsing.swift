@@ -22,6 +22,8 @@ extension GPGServiceImpl {
     ///                it good (field 2 `!`); class (field 11) ending in `l` is
     ///                a local signature, `x` an exportable one that counts
     ///                only when one of `ownKeyIDs` made it
+    ///   ssb        — a subkey with its secret half: with `sec`, says whether
+    ///                the key can sign
     ///   uat        — a photo ID: its certifications are not the uid's
     ///
     /// A public listing has no secret keys in it: `hasSecretKey` is then true for the keys in `ownKeyIDs`.
@@ -39,6 +41,7 @@ extension GPGServiceImpl {
         var expiry      = ""
         var created     = ""
         var capabilities = ""  // field[11]: capitals are what the whole key can still do, `D` a disabled key
+        var signingParts: [KeyInfo.Signing] = []  // one for each part made for signing
         var uids: [(name: String, email: String, revoked: Bool, validity: TrustLevel)] = []
         // Issuers of your own certifications on each user ID, by index in `uids`.
         var localSigners: [Int: Set<String>] = [:]
@@ -53,6 +56,18 @@ extension GPGServiceImpl {
         /// addresses would look the same.
         func matchable(_ email: String) -> String? {
             email.isEmpty || email.contains("\u{FFFD}") ? nil : email.lowercased()
+        }
+
+        /// Records whether the `sec` or `ssb` record `f` can sign. Lowercase
+        /// capabilities are that part's own; field 15 is `#` when its secret
+        /// half is not here. gpg signs with any part that can.
+        func addSigningPart(_ f: [String]) {
+            guard f.count > 11, f[11].contains("s") else { return }
+            if f.count > 14, f[14] == "#" {
+                signingParts.append(.missing)
+            } else {
+                signingParts.append(f[1] == "e" ? .expired : f[1] == "r" ? .missing : .available)
+            }
         }
 
         func flush() {
@@ -85,6 +100,8 @@ extension GPGServiceImpl {
                 emails:      live.compactMap { matchable($0.email) },
                 addressValidity: addressValidity,
                 canEncrypt:  capabilities.contains("E") && !capabilities.contains("D"),
+                signing:     !wantSecretKeys || signingParts.contains(.available) ? .available
+                    : !signingParts.isEmpty && signingParts.allSatisfy { $0 == .expired } ? .expired : .missing,
                 locallyVerified: Set(uids.indices
                     .filter { !uids[$0].revoked && localSigners[$0]?.isEmpty == false }
                     .compactMap { matchable(uids[$0].email) })
@@ -112,6 +129,8 @@ extension GPGServiceImpl {
                 uids        = []
                 localSigners = [:]
                 inUID       = false
+                signingParts = []
+                addSigningPart(f)
 
             case "pub" where wantSecretKeys:
                 // A bare `pub` record inside --list-secret-keys output means
@@ -141,6 +160,10 @@ extension GPGServiceImpl {
                 } else {
                     localSigners[index]?.remove(f[4])
                 }
+
+            case "ssb" where inKey:
+                inUID = false
+                addSigningPart(f)
 
             case "uat", "sub", "ssb":
                 inUID = false

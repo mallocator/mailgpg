@@ -73,6 +73,20 @@ struct KeyInfo: Codable, Identifiable, Equatable {
     /// disabled in gpg, which `--trust-model always` would encrypt to.
     var canEncrypt: Bool = true
 
+    /// Whether a secret key can make signatures.
+    enum Signing: String, Codable {
+        case available
+        /// Its signing subkey expired; the key as a whole did not.
+        case expired
+        /// No signing subkey, a revoked one, or its secret half is not on this Mac.
+        case missing
+    }
+
+    /// Whether gpg can sign with this key. A key whose signing subkey expired
+    /// still lists as valid, but gpg refuses to sign with it. Means nothing for
+    /// a key from a public listing.
+    var signing: Signing = .available
+
     /// Whether the user ID carrying `address` has been verified (full or ultimate validity).
     func isTrusted(for address: String) -> Bool {
         let level = addressValidity[address.lowercased()]

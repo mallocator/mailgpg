@@ -59,12 +59,13 @@ final class OutgoingMessageTests: XCTestCase {
 
     private func secretKey(_ fingerprint: String, emails: [String] = ["me@example.com"],
                            created: TimeInterval = 0, expires: TimeInterval? = nil,
-                           revoked: Bool = false, canEncrypt: Bool = true) -> KeyInfo {
+                           revoked: Bool = false, canEncrypt: Bool = true,
+                           signing: KeyInfo.Signing = .available) -> KeyInfo {
         KeyInfo(fingerprint: fingerprint, keyID: String(fingerprint.suffix(8)),
                 email: emails.first ?? "", name: "", trustLevel: .ultimate, validity: .ultimate,
                 hasSecretKey: true, expiresAt: expires.map { now.addingTimeInterval($0) },
                 createdAt: now.addingTimeInterval(created), isRevoked: revoked, emails: emails,
-                canEncrypt: canEncrypt)
+                canEncrypt: canEncrypt, signing: signing)
     }
 
     private func signer(_ keys: [KeyInfo], preferred: String? = nil) -> String? {
@@ -93,6 +94,17 @@ final class OutgoingMessageTests: XCTestCase {
                     secretKey("LIVE", created: -100, expires: 100)]
         XCTAssertEqual(signer(keys), "LIVE")
         XCTAssertEqual(signer(keys, preferred: "REVOKED"), "LIVE")
+    }
+
+    /// MGP-139: gpg refuses to sign with such a key, and another one could.
+    func testKeysThatCannotSignAreSkipped() {
+        for signing in [KeyInfo.Signing.expired, .missing] {
+            let keys = [secretKey("OLDER", created: -200), secretKey("SIGNS", created: -100),
+                        secretKey("CANNOT", created: -10, signing: signing)]
+            XCTAssertEqual(signer(keys), "SIGNS")
+            XCTAssertEqual(signer(keys, preferred: "CANNOT"), "SIGNS")
+            XCTAssertNil(signer([keys[2]], preferred: "CANNOT"))
+        }
     }
 
     func testNoSignerWithoutAMatchingUsableKey() {
@@ -134,6 +146,17 @@ final class OutgoingMessageTests: XCTestCase {
         XCTAssertEqual(sentCopyKey([secretKey("SIGNONLY", canEncrypt: false), other]), "OTHER")
         XCTAssertEqual(sentCopyKey([secretKey("WORKSIGN", emails: ["work@example.com"], canEncrypt: false), other]),
                        "OTHER")
+    }
+
+    /// MGP-139
+    func testSentCopyUsesAnOwnKeyThatCannotSign() {
+        let other = secretKey("OTHER", emails: ["work@example.com"], created: -1)
+        let encryptOnly = secretKey("ENCRYPTONLY", created: -10, signing: .missing)
+        XCTAssertEqual(sentCopyKey([other, encryptOnly]), "ENCRYPTONLY")
+        XCTAssertEqual(sentCopyKey([encryptOnly, secretKey("SIGNONLY", created: -5, canEncrypt: false)]),
+                       "ENCRYPTONLY")
+        // The key that signs comes first when it can encrypt.
+        XCTAssertEqual(sentCopyKey([encryptOnly, secretKey("BOTH", created: -100)]), "BOTH")
     }
 
     func testNoSentCopyKeyWhenNoUsableKeyCanEncrypt() {

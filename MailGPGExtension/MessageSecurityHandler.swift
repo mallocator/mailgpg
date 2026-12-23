@@ -326,14 +326,13 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
                 let preferredFingerprint = await GPGService.shared.getDefaultSigningKey()
                 let signerKey = OutgoingMessage.signingKey(
                     for: senderEmail, in: usable, preferred: preferredFingerprint)
-                if signerKey == nil {
-                    log.error("encode: no secret key matches the From address")
-                }
                 if shouldSign && signerKey == nil {
                     log.error("encode: no usable secret key found for sender")
                     completionHandler(MEMessageEncodingResult(
                         encodedMessage: nil,
-                        signingError: GPGXPCError.make(.keyNotFound, message: "No secret key found for \(senderEmail)"),
+                        signingError: GPGXPCError.make(
+                            .keyNotFound,
+                            message: OutgoingMessage.noSigningKeyReason(for: senderEmail, in: secretKeys)),
                         encryptionError: nil))
                     return
                 }

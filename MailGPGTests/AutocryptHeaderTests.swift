@@ -101,11 +101,12 @@ final class AutocryptHeaderTests: XCTestCase {
 
     // MARK: - Advertised key (MGP-62)
 
-    private func secretKey(_ fingerprint: String, created: TimeInterval) -> KeyInfo {
+    private func secretKey(_ fingerprint: String, created: TimeInterval,
+                           signing: KeyInfo.Signing = .available) -> KeyInfo {
         KeyInfo(fingerprint: fingerprint, keyID: String(fingerprint.suffix(8)),
                 email: "me@example.com", name: "", trustLevel: .ultimate, validity: .ultimate,
                 hasSecretKey: true, expiresAt: nil, createdAt: Date(timeIntervalSince1970: created),
-                isRevoked: false, emails: ["me@example.com"])
+                isRevoked: false, emails: ["me@example.com"], signing: signing)
     }
 
     /// GPG lists the older key first: the header must still advertise the key
@@ -119,6 +120,14 @@ final class AutocryptHeaderTests: XCTestCase {
                            signer?.fingerprint)
         }
         XCTAssertEqual(AutocryptHeader.key(for: "me@example.com", in: keys, preferred: nil)?.fingerprint, "NEW")
+    }
+
+    func testKeyThatCannotSignIsNotAdvertised() {
+        let keys = [secretKey("SIGNS", created: 1_000), secretKey("CANNOT", created: 2_000, signing: .expired)]
+        for preferred in [nil, "CANNOT"] {
+            XCTAssertEqual(AutocryptHeader.key(for: "me@example.com", in: keys, preferred: preferred)?.fingerprint,
+                           "SIGNS")
+        }
     }
 
     // MARK: - Outgoing header (MGP-91)

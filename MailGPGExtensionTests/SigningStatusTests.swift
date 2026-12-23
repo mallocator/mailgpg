@@ -10,12 +10,12 @@ final class SigningStatusTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
     private func key(_ email: String, emails: [String]? = nil, expired: Bool = false,
-                     revoked: Bool = false) -> KeyInfo {
+                     revoked: Bool = false, signing: KeyInfo.Signing = .available) -> KeyInfo {
         KeyInfo(fingerprint: email, keyID: "11223344", email: email, name: "Me",
                 trustLevel: .ultimate, validity: .ultimate, hasSecretKey: true,
                 expiresAt: expired ? now.addingTimeInterval(-1) : nil, createdAt: nil,
                 // What the helper reports for a key whose user IDs gpg marks expired or revoked.
-                isRevoked: revoked, emails: emails ?? (expired || revoked ? [] : [email.lowercased()]))
+                isRevoked: revoked, emails: emails ?? (expired || revoked ? [] : [email.lowercased()]), signing: signing)
     }
 
     private func status(_ keys: [KeyInfo], sender: String = "me@example.com") -> SigningStatus {
@@ -41,6 +41,20 @@ final class SigningStatusTests: XCTestCase {
                        .unavailable("Your key for me@example.com was revoked."))
         XCTAssertEqual(status([key("me@example.com")], sender: ""),
                        .unavailable("The message has no From address."))
+    }
+
+    /// MGP-139: the panel said "Signing available" and the send then failed.
+    func testKeyThatCannotSignSaysWhy() {
+        let expired = key("me@example.com", signing: .expired)
+        let missing = key("me@example.com", signing: .missing)
+        let expiredReason = SigningStatus.unavailable("The signing subkey of your key for me@example.com has expired.")
+        XCTAssertEqual(status([expired]), expiredReason)
+        XCTAssertEqual(status([missing]),
+                       .unavailable("Your key for me@example.com has no signing subkey usable on this Mac."))
+        XCTAssertEqual(status([missing, key("me@example.com", expired: true), expired]), expiredReason)
+        XCTAssertEqual(status([expired, key("me@example.com")]), .available)
+        XCTAssertEqual(status([key("other@example.com", signing: .expired)]),
+                       .unavailable("No usable secret key for me@example.com."))
     }
 
     @MainActor
