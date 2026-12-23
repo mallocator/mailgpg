@@ -138,6 +138,7 @@ struct ComposeSecurityView: View {
                             Text("Some recipients have no usable key.")
                                 .font(.caption2)
                                 .foregroundStyle(.orange)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     Spacer()
@@ -269,6 +270,7 @@ private struct PGPOptionsToggles: View {
         }
         .font(.callout)
         .toggleStyle(.checkbox)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
