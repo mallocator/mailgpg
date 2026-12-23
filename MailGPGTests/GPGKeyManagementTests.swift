@@ -67,21 +67,20 @@ final class GPGKeyManagementTests: XCTestCase {
     }
 
     func testListPublicKeys() throws {
-        let sem = DispatchSemaphore(value: 0)
-        var keys: [KeyInfo]?
-        svc.listPublicKeys { data, error in
-            XCTAssertNil(error)
-            keys = data.flatMap { try? xpcDecode([KeyInfo].self, from: $0) }
-            sem.signal()
-        }
-        sem.wait()
+        let other = try addPublicKey(uid: "Bob <bob@example.com>", email: "bob@example.com")
 
-        let k = try XCTUnwrap(keys)
-        XCTAssertEqual(k.count, 1)
-        XCTAssertEqual(k[0].fingerprint, homedir.fingerprint)
-        XCTAssertFalse(k[0].isRevoked)
-        // listPublicKeys passes wantSecretKeys:false — hasSecretKey must be false
-        XCTAssertFalse(k[0].hasSecretKey)
+        let keys = try publicKeys()
+        XCTAssertEqual(Set(keys.map(\.fingerprint)), [homedir.fingerprint, other])
+        let own = try XCTUnwrap(keys.first { $0.fingerprint == homedir.fingerprint })
+        XCTAssertFalse(own.isRevoked)
+        XCTAssertTrue(own.hasSecretKey, "Your own key has a secret key")
+        XCTAssertFalse(try XCTUnwrap(keys.first { $0.fingerprint == other }).hasSecretKey)
+    }
+
+    private func publicKeys() throws -> [KeyInfo] {
+        let (data, error): (Data?, Error?) = wait { done in svc.listPublicKeys { done(($0, $1)) } }
+        XCTAssertNil(error)
+        return try xpcDecode([KeyInfo].self, from: XCTUnwrap(data))
     }
 
     // MARK: - Import / Export
@@ -232,6 +231,19 @@ final class GPGKeyManagementTests: XCTestCase {
         }
         listSem.wait()
         XCTAssertEqual(keys?.count ?? -1, 0, "Key should have been deleted")
+    }
+
+    /// gpg refuses to delete the public half of a key whose secret half is here.
+    func testDeleteKeyKeepsOwnKey() throws {
+        let fp = homedir.fingerprint
+        let error = wait { done in svc.deleteKey(fingerprint: fp) { done($0) } }
+
+        let message = try XCTUnwrap(error?.localizedDescription)
+        XCTAssertEqual(message, GPGXPCError.ownKeyNotDeletedMessage)
+        XCTAssertFalse(message.contains("gpg --"), "No delete command: a badly pasted fingerprint can match another key")
+        let (secret, _, _) = try homedir.run(["--list-secret-keys", "--with-colons", fp])
+        XCTAssertTrue(try XCTUnwrap(String(data: secret, encoding: .utf8)).contains(fp), "Secret half must stay")
+        XCTAssertEqual(try publicKeys().map(\.fingerprint), [fp], "Public half must stay")
     }
 
     func testDeleteKeyRejectsInvalidFingerprint() {

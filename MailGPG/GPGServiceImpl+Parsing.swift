@@ -23,6 +23,8 @@ extension GPGServiceImpl {
     ///                a local signature, `x` an exportable one that counts
     ///                only when one of `ownKeyIDs` made it
     ///   uat        — a photo ID: its certifications are not the uid's
+    ///
+    /// A public listing has no secret keys in it: `hasSecretKey` is then true for the keys in `ownKeyIDs`.
     func parseColonOutput(_ output: String, wantSecretKeys: Bool, ownKeyIDs: Set<String> = []) -> [KeyInfo] {
         var results: [KeyInfo] = []
 
@@ -72,7 +74,7 @@ extension GPGServiceImpl {
                 name:        display.name,
                 trustLevel:  level(ownertrust),
                 validity:    level(validity),
-                hasSecretKey: wantSecretKeys,
+                hasSecretKey: wantSecretKeys || ownKeyIDs.contains(keyID),
                 expiresAt:   expiryDate,
                 createdAt:   createdDate,
                 isRevoked:   validity == "r",

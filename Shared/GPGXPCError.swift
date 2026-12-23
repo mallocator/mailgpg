@@ -28,6 +28,11 @@ enum GPGXPCError: Int, Error {
     static let hostAppNotRunningMessage = "The MailGPG helper is not running. Open MailGPG.app once to start it; "
         + "if macOS asks, allow it in System Settings → General → Login Items."
 
+    /// Why MailGPG leaves a key with a secret half alone. Names no gpg command: the key page shows the
+    /// fingerprint in groups, and gpg reads each pasted group as a key of its own.
+    static let ownKeyNotDeletedMessage = "This is your own key, and MailGPG never deletes a secret key. "
+        + "Without it you can't read mail encrypted to it."
+
     /// Create an `NSError` suitable for sending through XPC.
     static func make(_ code: GPGXPCError, message: String? = nil) -> NSError {
         var info: [String: Any] = [:]

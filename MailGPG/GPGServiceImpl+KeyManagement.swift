@@ -190,9 +190,13 @@ extension GPGServiceImpl {
                    reply: @escaping (Error?) -> Void) {
         do {
             let fingerprint = try validatedKeyIdentifier(fingerprint, fieldName: "fingerprint", allowShort: false)
-            let (_, stderr, code) = try gpg(
-                ["--batch", "--yes", "--delete-keys", fingerprint])
+            let (status, stderr, code) = try gpg(
+                ["--batch", "--yes", "--status-fd", "1", "--delete-keys", fingerprint])
             guard code == 0 else {
+                // DELETE_PROBLEM 2: gpg refuses while the secret key is here. Its stderr is translated.
+                if String(gpgOutput: status).contains("[GNUPG:] DELETE_PROBLEM 2") {
+                    throw GPGXPCError.make(.gpgFailed, message: GPGXPCError.ownKeyNotDeletedMessage)
+                }
                 throw GPGXPCError.make(.gpgFailed,
                     message: "gpg delete-keys failed: \(stderr)")
             }

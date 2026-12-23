@@ -151,13 +151,17 @@ struct KeyDetailView: View {
             isPresented: $showDeleteConfirm,
             titleVisibility: .visible
         ) {
-            Button("Delete", role: .destructive) {
-                deleteKey()
+            if key.hasSecretKey {
+                Button("OK", role: .cancel) {}
+            } else {
+                Button("Delete", role: .destructive) {
+                    deleteKey()
+                }
+                Button("Cancel", role: .cancel) {}
             }
-            Button("Cancel", role: .cancel) {}
         } message: {
             Text(key.hasSecretKey
-                 ? "This removes the public key from your keychain. To delete the associated secret key, use the terminal: gpg --delete-secret-keys \(key.fingerprint)"
+                 ? GPGXPCError.ownKeyNotDeletedMessage
                  : "This will remove the public key from your keychain.")
         }
     }
