@@ -6,6 +6,7 @@ import XCTest
 
 /// The host calls that change keys, under the selectors `GPGXPCProtocol` uses.
 @objc private protocol KeyHostProtocol {
+    func lookupKey(email: String, reply: @escaping (Data?, Bool, Error?) -> Void)
     func fetchKey(keyID: String, reply: @escaping (Data?, Error?) -> Void)
     func importKey(keyData: Data, fingerprint: String, reply: @escaping (Data?, Error?) -> Void)
     func importAutocryptKey(keyData: Data, addr: String, reply: @escaping (Data?, Bool, Error?) -> Void)
@@ -41,6 +42,11 @@ private nonisolated final class KeyHost: NSObject, NSXPCListenerDelegate, KeyHos
         return true
     }
 
+    /// A search can import a key and still find none to use.
+    func lookupKey(email: String, reply: @escaping (Data?, Bool, Error?) -> Void) {
+        reply(answer == .unchanged ? key : nil, answer == .changed, error)
+    }
+
     func fetchKey(keyID: String, reply: @escaping (Data?, Error?) -> Void) {
         reply(answer == .changed ? key : nil, error)
     }
@@ -66,9 +72,11 @@ final class KeyChangeTests: XCTestCase {
 
     private static let fetch: Change = { _ = try await $0.fetchKey(keyID: "AAAA") }
     private static let autocrypt: Change = { _ = try await $0.importAutocryptKey(Data([1]), addr: "carol@example.net") }
+    private static let lookup: Change = { _ = try await $0.lookupKey(email: "carol@example.net") }
     private static let changes: [(name: String, run: Change)] = [
         ("fetch", fetch),
         ("autocrypt", autocrypt),
+        ("lookup", lookup),
         ("import", { _ = try await $0.importKey(Data([1]), fingerprint: "AAAA") }),
         ("verify", { try await $0.lsignKey(fingerprint: "AAAA") }),
         ("trust", { try await $0.setTrust(fingerprint: "AAAA", level: .full) }),
@@ -110,9 +118,10 @@ final class KeyChangeTests: XCTestCase {
         }
     }
 
-    /// Mail from someone whose key is here already brings it again every time.
+    /// Mail from someone whose key is here already brings it again every time,
+    /// and most recipient lookups find the key in the keyring.
     func testAnImportThatChangesNothingClearsNothing() async throws {
-        for change in [Self.fetch, Self.autocrypt] {
+        for change in [Self.fetch, Self.autocrypt, Self.lookup] {
             let isAfresh = try await isCheckedAfresh(after: change, answered: .unchanged)
             XCTAssertFalse(isAfresh)
         }

@@ -311,8 +311,9 @@ for it instead of starting another gpg and another prompt.
 **Key changes** (`changeKeys` in `MailGPGExtension/GPGService.swift`) — fetching,
 importing, verifying, trusting or deleting a key empties the decode cache, so the
 next look at a message checks its signature against the new keys. A decode
-running at that moment is not stored. An Autocrypt import empties it only when
-it added or updated a key.
+running at that moment is not stored. An Autocrypt import and a recipient
+lookup empty it only when they added or updated a key. The weekly key check
+doesn't: the extension never hears of it.
 
 **Header-first detection** (`Shared/RawMessage.swift`) — a multipart/signed
 message quoting an armoured encrypted block went down the decrypt path, was

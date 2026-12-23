@@ -96,10 +96,11 @@ import Foundation
     /// to the keyserver if not found. Returns a JSON-encoded `KeyInfo`, or
     /// `nil` data (+ no error) when the key genuinely doesn't exist anywhere.
     /// The key is a revoked one when the address's pinned key was revoked and
-    /// no other was found.
+    /// no other was found. `changed` says whether the search added or updated a
+    /// key, also when it found none to use.
     func lookupKey(
         email: String,
-        reply: @escaping (_ keyInfoJSON: Data?, Error?) -> Void
+        reply: @escaping (_ keyInfoJSON: Data?, _ changed: Bool, Error?) -> Void
     )
 
     /// Fetch the key with `keyID` from the configured keyservers, at the

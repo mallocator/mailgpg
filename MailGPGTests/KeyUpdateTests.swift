@@ -68,7 +68,7 @@ final class KeyUpdateTests: XCTestCase {
     private func lookup(_ svc: GPGServiceImpl) throws -> KeyInfo? {
         var result: Data?
         let sem = DispatchSemaphore(value: 0)
-        svc.lookupKey(email: address) { data, error in
+        svc.lookupKey(email: address) { data, _, error in
             XCTAssertNil(error)
             result = data
             sem.signal()
@@ -207,6 +207,32 @@ final class KeyUpdateTests: XCTestCase {
         service().updateCorrespondentKeys(at: nextWeek())
         XCTAssertEqual(try status(service()), .found)
         XCTAssertEqual(try lookup(service())?.fingerprint, theirs.fingerprint)
+    }
+
+    // MARK: - Lookups
+
+    /// Mail checks opened messages again only after a lookup that changed the
+    /// keyring, also when the new key can't encrypt (MGP-138).
+    func testALookupTellsWhetherItChangedTheKeyring() throws {
+        for (usage, isFound) in [("default", true), ("sign", false)] {
+            let email = "\(usage)@example.invalid"
+            let (_, stderr, code) = try theirs.run(
+                ["--batch", "--passphrase", "", "--quick-gen-key", email, "default", usage])
+            XCTAssertEqual(code, 0, stderr)
+            let (key, _, _) = try theirs.run(["--armor", "--export", email])
+            keyserver.armoredKey = try XCTUnwrap(String(bytes: key, encoding: .utf8))
+
+            for expected in [true, false] {
+                let replied = expectation(description: "reply")
+                service().lookupKey(email: email) { data, changed, error in
+                    XCTAssertNil(error)
+                    XCTAssertEqual(data != nil, isFound, usage)
+                    XCTAssertEqual(changed, expected, usage)
+                    replied.fulfill()
+                }
+                wait(for: [replied], timeout: 60)
+            }
+        }
     }
 
     // MARK: - What is asked, and when

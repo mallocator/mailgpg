@@ -9,15 +9,17 @@ extension GPGServiceImpl {
     // MARK: - Key management
 
     func lookupKey(email: String,
-                   reply: @escaping (Data?, Error?) -> Void) {
+                   reply: @escaping (Data?, Bool, Error?) -> Void) {
         do {
-            if let key = try resolveKey(email: email, forEncryption: true) ?? revokedPinnedKey(for: email) {
-                reply(try xpcEncode(key), nil)
+            var changed = false
+            let found = try resolveKey(email: email, forEncryption: true) { changed = true }
+            if let key = try found ?? revokedPinnedKey(for: email) {
+                reply(try xpcEncode(key), changed, nil)
             } else {
-                reply(nil, nil)
+                reply(nil, changed, nil)
             }
         } catch {
-            reply(nil, GPGXPCError.make(.gpgFailed, message: error.localizedDescription))
+            reply(nil, false, GPGXPCError.make(.gpgFailed, message: error.localizedDescription))
         }
     }
 
@@ -44,9 +46,16 @@ extension GPGServiceImpl {
     ///
     /// Returns the best usable key found, or `nil` if none was found.
     /// Keys are auto-imported by GPG on steps 2 and 3. `forEncryption` skips keys
-    /// without a usable encryption subkey in the lookups by address.
-    func resolveKey(email: String, forEncryption: Bool = false) throws -> KeyInfo? {
+    /// without a usable encryption subkey in the lookups by address. `onImport`
+    /// runs when gpg added or updated a key, also one not usable here.
+    func resolveKey(email: String, forEncryption: Bool = false, onImport: () -> Void = {}) throws -> KeyInfo? {
         let keyservers = currentKeyservers()
+
+        func locate(_ args: [String]) throws -> (Data, String, Int32) {
+            let (out, stderr, status, code) = try gpgWithStatus(args)
+            if importChangedKeyring(status: status) { onImport() }
+            return (out, stderr, code)
+        }
 
         // gpg reads options after operands too, so an address from a mail
         // header such as `--log-file=/path/x@y` would set an option. `--`
@@ -81,7 +90,7 @@ extension GPGServiceImpl {
             // hit says the recipient's own mail domain publishes this key for
             // this address right now; a keyserver hit says only that somebody
             // uploaded it at some point.
-            let (wkdOut, _, wkdCode) = try gpg([
+            let (wkdOut, _, wkdCode) = try locate([
                 "--locate-keys",
                 "--auto-key-locate", "wkd",
                 "--keyserver-options", "timeout=10",
@@ -101,7 +110,7 @@ extension GPGServiceImpl {
             // --keyserver-options timeout=10: don't block indefinitely.
             // --no-auto-check-trustdb: skip trust-DB rebuild (~1 s saved).
             for ks in keyservers {
-                let (out, _, code) = try gpg([
+                let (out, _, code) = try locate([
                     "--keyserver", ks,
                     "--locate-keys",
                     "--auto-key-locate", "keyserver",

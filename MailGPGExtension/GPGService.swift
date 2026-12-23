@@ -72,6 +72,11 @@ actor GPGService {
     /// A call that changes the keyring or its trust. Every one goes through here:
     /// decoded messages hold what the old keys said about their signatures, so
     /// they are checked afresh once the call succeeded and `didChange`.
+    ///
+    /// The helper's weekly key check (`updateCorrespondentKeys`) can't tell the
+    /// extension. That is acceptable: it is up to a week late anyway, so an
+    /// answer kept until Mail quits or 24 newer messages replace it adds little,
+    /// and "Key Not Found" offers Fetch Key, which clears it.
     private func changeKeys<T: Sendable>(didChange: (T) -> Bool = { _ in true },
                                          _ send: (GPGXPCProtocol, OneShotRelay<T>) -> Void) async throws -> T {
         let result = try await call(send)
@@ -190,21 +195,14 @@ actor GPGService {
     // MARK: - Key management
 
     func lookupKey(email: String) async throws -> KeyInfo? {
-        try await call { proxy, relay in
-            proxy.lookupKey(email: email) { keyInfoJSON, error in
+        let result: (json: Data?, changed: Bool) = try await changeKeys(didChange: \.changed) { proxy, relay in
+            proxy.lookupKey(email: email) { keyInfoJSON, changed, error in
                 if let error { relay.resume(throwing: error); return }
-                // nil data with no error means the key simply doesn't exist.
-                guard let keyInfoJSON else {
-                    relay.resume(returning: Optional<KeyInfo>.none)
-                    return
-                }
-                do {
-                    relay.resume(returning: try xpcDecode(KeyInfo.self, from: keyInfoJSON))
-                } catch {
-                    relay.resume(throwing: error)
-                }
+                relay.resume(returning: (keyInfoJSON, changed))
             }
         }
+        // nil data with no error means the key simply doesn't exist.
+        return try result.json.map { try xpcDecode(KeyInfo.self, from: $0) }
     }
 
     /// Fetch the key with `keyID` from the keyservers; nil when every one answered
