@@ -569,12 +569,15 @@ extension GPGServiceImpl {
                 // The first blank line, CRLF or LF: the armour's own blank
                 // line after BEGIN is not the end of the part's headers.
                 let encPart = Data(parts[2].utf8)
-                if let headersEnd = RawMessage.endOfHeaders(in: encPart) {
-                    // The armour is ASCII, and these bytes came from a String.
+                if RawMessage.endOfHeaders(in: encPart) != nil {
+                    let (partHeaders, body) = splitMessage(encPart)
+                    // These bytes came from a String. Trimmed before decoding:
+                    // base64 can hold binary OpenPGP data.
                     // swiftlint:disable:next optional_data_string_conversion
-                    let pgp = String(decoding: encPart[headersEnd.upperBound...], as: UTF8.self)
+                    let pgp = String(decoding: body, as: UTF8.self)
                         .trimmingCharacters(in: .whitespacesAndNewlines)
-                    return Data(pgp.utf8)
+                    return decodedTransferData(Data(pgp.utf8), encoding: foldedHeaderValue(
+                        "content-transfer-encoding", in: partHeaders))
                 }
             }
         }

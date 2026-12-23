@@ -231,6 +231,40 @@ final class GPGCryptoTests: XCTestCase {
         XCTAssertTrue(signers.isEmpty, "Encrypt-only message should have no signers")
     }
 
+    /// `encryptedTestMessage` with its encrypted part re-encoded, as a mail
+    /// server may do on the way.
+    private func encryptedTestMessage(transferEncoding: String, encode: (String) -> String) throws -> Data {
+        var text = try XCTUnwrap(String(data: try encryptedTestMessage(), encoding: .utf8))
+        let begin = try XCTUnwrap(text.range(of: "-----BEGIN PGP MESSAGE-----"))
+        let end = try XCTUnwrap(text.range(of: "-----END PGP MESSAGE-----"))
+        let armor = begin.lowerBound..<end.upperBound
+        text.replaceSubrange(armor, with: encode(String(text[armor])))
+        let type = try XCTUnwrap(text.range(of: "Content-Type: application/octet-stream"))
+        text.insert(contentsOf: "Content-Transfer-Encoding: \(transferEncoding)\n", at: type.lowerBound)
+        return Data(text.utf8)
+    }
+
+    /// gpg was given the base64 text and the reader was told the mail is damaged.
+    func testDecryptPGPMIME_base64EncryptedPart() throws {
+        let message = try encryptedTestMessage(transferEncoding: "base64") {
+            Data($0.utf8).base64EncodedString(options: .lineLength76Characters)
+        }
+        let (plain, status) = try decrypt(message)
+        XCTAssertTrue(String(data: plain, encoding: .utf8)?.contains("Hello, MailGPG!") == true)
+        guard case .encrypted = status else { return XCTFail("Expected .encrypted, got \(status)") }
+    }
+
+    func testDecryptPGPMIME_quotedPrintableEncryptedPart() throws {
+        // "-" as =2D and a soft line break: gpg finds no armour unless it is decoded.
+        let message = try encryptedTestMessage(transferEncoding: "quoted-printable") {
+            $0.replacingOccurrences(of: "=", with: "=3D")
+                .replacingOccurrences(of: "-----BEGIN PGP", with: "=2D----BEGIN =\r\nPGP")
+        }
+        let (plain, status) = try decrypt(message)
+        XCTAssertTrue(String(data: plain, encoding: .utf8)?.contains("Hello, MailGPG!") == true)
+        guard case .encrypted = status else { return XCTFail("Expected .encrypted, got \(status)") }
+    }
+
     /// Text around an inline block is neither encrypted nor signed, yet it
     /// shared the block's lock and signer in Mail: anyone could wrap a
     /// ciphertext Alice once sent in their own words. Only the decrypted text
