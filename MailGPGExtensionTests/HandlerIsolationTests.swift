@@ -200,6 +200,28 @@ final class HandlerIsolationTests: XCTestCase {
                        "looking up an address again must not offer PGP meanwhile")
     }
 
+    /// Mail doesn't report every closed window, so results are limited by number.
+    /// The ones looked up longest ago go first (MGP-116).
+    func testOldLookupsAreDropped() {
+        let store = ComposeStateStore()
+        func record(_ email: String, _ status: RecipientKeyStatus) {
+            store.recordLookups(status: [email: status], keys: [:])
+        }
+        let past = (0..<ComposeStateStore.lookupLimit * 2).map { "past\($0)@mgp116.invalid" }
+        record("open@mgp116.invalid", .notFound)
+        record("closed@mgp116.invalid", .notFound)
+        past.prefix(ComposeStateStore.lookupLimit - 2).forEach { record($0, .notFound) }
+        record("open@mgp116.invalid", .keyRevoked)
+        past.suffix(ComposeStateStore.lookupLimit / 2).forEach { record($0, .notFound) }
+        record("open@mgp116.invalid", .loading)
+
+        let current = ["open@mgp116.invalid", "closed@mgp116.invalid", past[past.count - 1]]
+        XCTAssertEqual(store.lookups(for: current).status,
+                       [current[0]: .keyRevoked, current[2]: .notFound],
+                       "an address looked up again counts as new")
+        XCTAssertEqual(store.lookups(for: past + current).status.count, ComposeStateStore.lookupLimit)
+    }
+
     /// Mail gets the reason as text and as the message's error, not the
     /// ciphertext; a mail with readable text around a block is left to Mail.
     func testUndecryptedMessageGivesMailTheReason() throws {

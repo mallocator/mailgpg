@@ -18,8 +18,11 @@ final class ComposeStateStore: @unchecked Sendable {
     /// would make a window left open for long refuse to encrypt.
     private var states: [UUID: ComposeSessionState] = [:]
     /// What the last key lookup found per address (lowercased), in any window.
-    /// For deciding what to offer, never for choosing keys to encrypt to.
-    private var lookups: [String: (status: RecipientKeyStatus, key: KeyInfo?)] = [:]
+    /// For deciding what to offer, never for choosing keys to encrypt to. Limited
+    /// because closed windows aren't all reported; an address dropped while its
+    /// window is open is offered both until its next lookup.
+    private var lookups = BoundedEntries<(status: RecipientKeyStatus, key: KeyInfo?)>(limit: lookupLimit)
+    static let lookupLimit = 1000
     /// The dictionaries are written from Mail's compose callbacks and read from
     /// the async recipient-annotation task and from the security handler, which
     /// are not the same thread. A Swift Dictionary read concurrently with a
@@ -53,14 +56,20 @@ final class ComposeStateStore: @unchecked Sendable {
     func recordLookups(status: [String: RecipientKeyStatus], keys: [String: KeyInfo]) {
         lock.lock()
         defer { lock.unlock() }
-        for (email, found) in status where found != .loading { lookups[email] = (found, keys[email]) }
+        for (email, found) in status where found != .loading { lookups.insert((found, keys[email]), for: email) }
     }
 
     func lookups(for emails: [String]) -> (status: [String: RecipientKeyStatus], keys: [String: KeyInfo]) {
         lock.lock()
         defer { lock.unlock() }
-        let known = lookups.filter { emails.contains($0.key) }
-        return (known.mapValues(\.status), known.compactMapValues(\.key))
+        var status: [String: RecipientKeyStatus] = [:]
+        var keys: [String: KeyInfo] = [:]
+        for email in emails {
+            guard let known = lookups[email] else { continue }
+            status[email] = known.status
+            keys[email] = known.key
+        }
+        return (status, keys)
     }
 
     /// Whether any compose window is still open. Used to decide whether cached

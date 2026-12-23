@@ -3,8 +3,8 @@
 
 import Foundation
 
-/// A dictionary that keeps the newest `limit` entries. Not thread-safe: its
-/// owner holds a lock.
+/// A dictionary that keeps the newest `limit` entries; inserting a key again
+/// makes it the newest. Not thread-safe: its owner holds a lock.
 nonisolated struct BoundedEntries<Value> {
     private let limit: Int
     private var entries: [String: Value] = [:]
@@ -16,13 +16,13 @@ nonisolated struct BoundedEntries<Value> {
     subscript(key: String) -> Value? { entries[key] }
 
     mutating func insert(_ value: Value, for key: String) {
-        if entries[key] == nil {
-            order.append(key)
-            while order.count > limit {
-                entries.removeValue(forKey: order.removeFirst())
-            }
+        if entries.updateValue(value, forKey: key) != nil, let index = order.lastIndex(of: key) {
+            order.remove(at: index)
         }
-        entries[key] = value
+        order.append(key)
+        while order.count > limit {
+            entries.removeValue(forKey: order.removeFirst())
+        }
     }
 
     mutating func removeAll() {
