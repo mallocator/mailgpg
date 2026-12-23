@@ -684,6 +684,45 @@ final class ParsingTests: XCTestCase {
         }
     }
 
+    /// ERRSIG without NO_PUBKEY: gpg has the key but can't check the signature (MGP-135).
+    func testUnsupportedSignature_saysWhyInBothParsers() {
+        let key = "AABBCCDD11223344"
+        let cases = [
+            ("1 1 00 1798031421 5 -", "Signed with key \(key) using MD5, which GnuPG does not accept."),
+            ("1 99 00 1798031421 5 -", "Signed with key \(key) using a hash algorithm that GnuPG does not accept."),
+            ("99 8 00 1798031421 4 -", "Signed with key \(key) of a type that GnuPG does not support."),
+            ("1 8 00 1798031421 53 -", "GnuPG could not check the signature from key \(key) (GnuPG error 53)."),
+            ("1 8", "GnuPG could not check the signature."),
+        ]
+        for (fields, reason) in cases {
+            let line = "[GNUPG:] ERRSIG \(key) \(fields)"
+            XCTAssertEqual(svc.parseVerifyStatus(status: line),
+                           .signatureUnsupported(reason: reason, encrypted: false), line)
+            XCTAssertEqual(svc.parseDecryptStatus(status: line),
+                           .signatureUnsupported(reason: reason, encrypted: false), line)
+            XCTAssertEqual(svc.parseDecryptStatus(status: line + "\n[GNUPG:] DECRYPTION_OKAY"),
+                           .signatureUnsupported(reason: reason, encrypted: true), line)
+        }
+    }
+
+    /// A missing key, a bad signature and a good one beside it all say more.
+    func testUnsupportedSignature_yieldsToEveryOtherResult() {
+        let missing = "[GNUPG:] ERRSIG AABBCCDD11223344 1 8 00 1798031421 9 -\n[GNUPG:] NO_PUBKEY AABBCCDD11223344"
+        let unsupported = "[GNUPG:] ERRSIG 1122334455667788 1 1 00 1798031421 5 -"
+        let bad = "[GNUPG:] BADSIG AABBCCDD11223344 Eve"
+        for parse in [svc.parseVerifyStatus, svc.parseDecryptStatus] {
+            XCTAssertEqual(parse(missing), .keyNotFound(keyID: "AABBCCDD11223344"))
+            XCTAssertEqual(parse(unsupported + "\n" + missing), .keyNotFound(keyID: "AABBCCDD11223344"))
+            XCTAssertEqual(parse(unsupported + "\n" + bad),
+                           .signatureInvalid(reason: "Bad signature from key AABBCCDD11223344"))
+            guard case .signed(let signers) = parse(
+                unsupported + "\n[GNUPG:] GOODSIG AABBCCDD11223344 Alice <alice@example.com>") else {
+                return XCTFail("The good signature counts")
+            }
+            XCTAssertEqual(signers.map(\.email), ["alice@example.com"])
+        }
+    }
+
     // MARK: - parseImportedFingerprint
 
     func testParseImportedFingerprint_valid() {

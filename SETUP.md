@@ -359,6 +359,13 @@ result is never cached: once GnuPG works, opening the message again checks it.
 Bad, expired and revoked signatures, unknown keys and damaged signature data
 are reported as before.
 
+A signature of a kind GnuPG can't check, e.g. made with MD5, reads "Signature
+Not Checked" too, with GnuPG's reason. Encrypted mail with one used to look
+unsigned. It stays marked as encrypted, and keeps an inline-PGP attachment only
+when that has a signature from the same key ID with the same problem. When
+another signature on the message is good, that one counts. This result is cached,
+as another try gives the same.
+
 To see it, add a line `no-such-option` to `~/.gnupg/gpg.conf`, open a signed
 message not opened since Mail started, then remove the line and open the message
 again. Not tried in Mail; the tests cover it with real gpg and a stand-in for

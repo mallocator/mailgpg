@@ -695,7 +695,7 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
             isEncrypted: isEncrypted,
             signingError: {
                 switch status {
-                case .signatureInvalid(let r), .signatureUnchecked(let r):
+                case .signatureInvalid(let r), .signatureUnchecked(let r), .signatureUnsupported(let r, _):
                     return NSError(domain: "MailGPG", code: 1, userInfo: [NSLocalizedDescriptionKey: r])
                 default: return nil
                 }

@@ -96,6 +96,13 @@ final class TempGPGHomedir {
         ])
     }
 
+    /// Key ID of the test key's subkey, which gpg signs with.
+    func subkeyID() throws -> String {
+        let (out, _, _) = try run(["--list-keys", "--with-colons", fingerprint])
+        let subkey = String(data: out, encoding: .utf8)?.split(separator: "\n").first { $0.hasPrefix("sub:") }
+        return String(try XCTUnwrap(subkey).split(separator: ":", omittingEmptySubsequences: false)[4])
+    }
+
     private func killAgent() {
         guard let gpgPath = try? GPGLocator.locate() else { return }
         let gpgconfPath = URL(fileURLWithPath: gpgPath)

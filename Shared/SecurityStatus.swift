@@ -53,6 +53,10 @@ enum SecurityStatus: Equatable, Codable {
     /// about it: GnuPG is missing or broken, or the helper can't be reached.
     /// Only the extension makes it, from the helper's error. Never cached.
     case signatureUnchecked(reason: String)
+    /// A signature was present, but gpg can't check one of its kind, e.g. made
+    /// with MD5. Unlike `signatureUnchecked`, another try gives the same.
+    /// `encrypted` says whether gpg decrypted the message carrying it.
+    case signatureUnsupported(reason: String, encrypted: Bool)
     /// The message was encrypted but we could not decrypt it.
     case decryptionFailed(reason: String)
     /// Signed or encrypted with a key we don't have locally and couldn't fetch.
@@ -74,7 +78,10 @@ extension SecurityStatus {
     /// Otherwise the signers of both layers count, once
     /// each, and the message is encrypted when gpg decrypted it.
     static func nested(decryption: SecurityStatus, signature: SecurityStatus) -> SecurityStatus {
-        if case .signatureUnchecked = signature, case .signatureInvalid = decryption { return decryption }
+        switch (decryption, signature) {
+        case (.signatureInvalid, .signatureUnchecked), (.signatureInvalid, .signatureUnsupported): return decryption
+        default: break
+        }
         guard case .signed(let verified) = signature else { return signature }
         func joined(_ embedded: [Signer]) -> [Signer] {
             var seen = Set<String>()
@@ -93,7 +100,9 @@ extension SecurityStatus {
     /// signer check may turn the status into an invalid signature, so ask the
     /// status from before it.
     var isDecrypted: Bool {
-        if case .encrypted = self { return true }
-        return false
+        switch self {
+        case .encrypted, .signatureUnsupported(_, encrypted: true): return true
+        default: return false
+        }
     }
 }

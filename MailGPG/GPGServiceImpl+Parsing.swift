@@ -210,10 +210,15 @@ extension GPGServiceImpl {
     ///   DECRYPTION_OKAY           — successfully decrypted
     ///   GOODSIG <keyID> <name>    — a valid signature was found
     ///   signature failures        — see `signatureFailure(line:)`
+    ///   ERRSIG                    — see `unsupportedSignature(status:)`
     func parseDecryptStatus(status: String) -> SecurityStatus {
         let (signers, failure) = signatures(in: status)
         if let failure { return failure }
-        if hasStatus("DECRYPTION_OKAY", in: status) { return .encrypted(signers: signers) }
+        let isEncrypted = hasStatus("DECRYPTION_OKAY", in: status)
+        if signers.isEmpty, let reason = unsupportedSignature(status: status) {
+            return .signatureUnsupported(reason: reason, encrypted: isEncrypted)
+        }
+        if isEncrypted { return .encrypted(signers: signers) }
         return signers.isEmpty ? .plain : .signed(signers: signers)
     }
 
@@ -289,6 +294,9 @@ extension GPGServiceImpl {
     func parseVerifyStatus(status: String) -> SecurityStatus {
         let (signers, failure) = signatures(in: status)
         if let failure { return failure }
+        if signers.isEmpty, let reason = unsupportedSignature(status: status) {
+            return .signatureUnsupported(reason: reason, encrypted: false)
+        }
         // No GOODSIG in the status output means the signature did not verify.
         // There is deliberately no fallback to scraping human-readable output —
         // that text carries attacker-chosen user IDs.
@@ -354,6 +362,28 @@ extension GPGServiceImpl {
         default:
             return nil
         }
+    }
+
+    /// Why gpg could not check a signature whose key isn't the problem, from
+    /// `[GNUPG:] ERRSIG <keyID> <key algorithm> <hash> <class> <time> <error> …`,
+    /// or nil without one. Counts only when no other signature on the message
+    /// was judged: a sender may add one of a kind gpg doesn't know yet.
+    private func unsupportedSignature(status: String) -> String? {
+        for line in status.components(separatedBy: "\n") where statusKeyword(of: line) == "ERRSIG" {
+            let p = line.components(separatedBy: " ")
+            guard p.count >= 8 else { return "GnuPG could not check the signature." }
+            switch p[7] {
+            case "9": continue // GPG_ERR_NO_PUBKEY: NO_PUBKEY follows.
+            case "4": // GPG_ERR_PUBKEY_ALGO
+                return "Signed with key \(p[2]) of a type that GnuPG does not support."
+            case "5": // GPG_ERR_DIGEST_ALGO
+                let hash = hashName(p[4]).map { $0.uppercased() + ", which" } ?? "a hash algorithm that"
+                return "Signed with key \(p[2]) using \(hash) GnuPG does not accept."
+            default:
+                return "GnuPG could not check the signature from key \(p[2]) (GnuPG error \(p[7]))."
+            }
+        }
+        return nil
     }
 
     /// Look up each signer's key in the local keyring by the VALIDSIG
@@ -435,17 +465,16 @@ extension GPGServiceImpl {
         let hash = status.components(separatedBy: "\n")
             .last { statusKeyword(of: $0) == "SIG_CREATED" }?
             .components(separatedBy: " ").dropFirst(4).first
-        switch hash {
-        case "1": return "pgp-md5"
-        case "2": return "pgp-sha1"
-        case "3": return "pgp-ripemd160"
-        case "8": return "pgp-sha256"
-        case "9": return "pgp-sha384"
-        case "10": return "pgp-sha512"
-        case "11": return "pgp-sha224"
-        default:
+        guard let name = hash.flatMap(hashName) else {
             throw GPGXPCError.make(.gpgFailed, message: "Cannot sign: gpg used a hash algorithm "
                 + "MailGPG does not know (number \(hash ?? "missing")).")
         }
+        return "pgp-" + name
+    }
+
+    /// The name of an OpenPGP hash algorithm number (RFC 9580 §9.5), as `micalg` writes it.
+    private func hashName(_ number: String) -> String? {
+        ["1": "md5", "2": "sha1", "3": "ripemd160", "8": "sha256", "9": "sha384", "10": "sha512",
+         "11": "sha224"][number]
     }
 }

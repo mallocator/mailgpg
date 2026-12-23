@@ -39,7 +39,8 @@ struct SecurityDetailView: View {
                     }
                 }
 
-            case .signatureInvalid(let reason), .signatureUnchecked(let reason), .decryptionFailed(let reason):
+            case .signatureInvalid(let reason), .signatureUnchecked(let reason),
+                 .signatureUnsupported(let reason, _), .decryptionFailed(let reason):
                 LabeledRow(label: "Reason", value: reason)
 
             case .keyNotFound(let keyID):
@@ -63,7 +64,7 @@ struct SecurityDetailView: View {
         case .encrypted:         return "lock.fill"
         case .signed:            return "checkmark.seal.fill"
         case .signatureInvalid:  return "exclamationmark.triangle.fill"
-        case .signatureUnchecked: return "questionmark.circle.fill"
+        case .signatureUnchecked, .signatureUnsupported: return "questionmark.circle.fill"
         case .decryptionFailed:  return "lock.slash.fill"
         case .keyNotFound:       return "questionmark.circle.fill"
         case .plain:             return "lock.open"
@@ -75,7 +76,7 @@ struct SecurityDetailView: View {
         case .encrypted:         return .green
         case .signed:            return .blue
         case .signatureInvalid:  return .red
-        case .signatureUnchecked: return .orange
+        case .signatureUnchecked, .signatureUnsupported: return .orange
         case .decryptionFailed:  return .red
         case .keyNotFound:       return .orange
         case .plain:             return .gray
@@ -87,7 +88,7 @@ struct SecurityDetailView: View {
         case .encrypted(let signers): return signers.isEmpty ? "Encrypted" : "Encrypted & Signed"
         case .signed:            return "Signed"
         case .signatureInvalid:  return "Invalid Signature"
-        case .signatureUnchecked: return "Signature Not Checked"
+        case .signatureUnchecked, .signatureUnsupported: return "Signature Not Checked"
         case .decryptionFailed:  return "Decryption Failed"
         case .keyNotFound:       return "Key Not Found"
         case .plain:             return "No Encryption"
@@ -106,6 +107,7 @@ struct SecurityDetailView: View {
         // here is worse than saying less.
         case .signatureInvalid:  return "This signature cannot be trusted."
         case .signatureUnchecked: return "Open the message again to retry."
+        case .signatureUnsupported: return "It does not confirm who sent this message."
         case .decryptionFailed:  return "This message could not be decrypted."
         case .keyNotFound:       return "Signature could not be verified."
         case .plain:             return "Anyone could read or modify this message in transit."
@@ -254,6 +256,11 @@ private struct LabeledRow: View {
 
 #Preview("Signature not checked") {
     SecurityDetailView(status: .signatureUnchecked(reason: "GnuPG rejects its configuration. Check ~/.gnupg/gpg.conf."))
+}
+
+#Preview("Signature not supported") {
+    SecurityDetailView(status: .signatureUnsupported(
+        reason: "Signed with key 801F7868545A79A0 using MD5, which GnuPG does not accept.", encrypted: true))
 }
 
 #Preview("Plain") {

@@ -80,6 +80,18 @@ final class VerifyFailureTests: XCTestCase {
         }
     }
 
+    /// gpg rejects MD5 signatures without judging them (MGP-135).
+    func testMD5SignatureIsNotCheckedAndSaysWhy() throws {
+        let (signature, stderr, code) = try homedir.run(
+            ["--detach-sign", "--armor", "--batch", "--allow-weak-digest-algos", "--digest-algo", "MD5"], input: text)
+        XCTAssertEqual(code, 0, stderr)
+        let (status, error) = verify(signature)
+        XCTAssertNil(error)
+        XCTAssertEqual(status, .signatureUnsupported(
+            reason: "Signed with key \(try homedir.subkeyID()) using MD5, which GnuPG does not accept.",
+            encrypted: false))
+    }
+
     func testVerdictsAreNotFailures() {
         let service = GPGServiceImpl(gnupgHome: homedir.path)
         for keyword in ["GOODSIG", "BADSIG", "EXPSIG", "EXPKEYSIG", "REVKEYSIG", "ERRSIG", "NO_PUBKEY"] {

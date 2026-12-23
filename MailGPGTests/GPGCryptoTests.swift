@@ -343,13 +343,13 @@ final class GPGCryptoTests: XCTestCase {
     /// `nameHeaders` are the attachment's Content-Type and Content-Disposition.
     private func inlineMessageWithAttachment(signed: Bool, attachment: Data, leadingParts: String = "",
                                              extraParts: String = "", nested: Bool = false,
-                                             sender: TempGPGHomedir? = nil,
+                                             sender: TempGPGHomedir? = nil, gpgOptions: [String] = [],
                                              nameHeaders: String = """
                                                  Content-Type: application/octet-stream; name="report.pdf.pgp"
                                                  Content-Disposition: attachment; filename="report.pdf.pgp"
                                                  """) throws -> Data {
         let sender = sender ?? homedir!
-        var args = ["--trust-model", "always", "--encrypt", "--recipient", homedir.fingerprint]
+        var args = gpgOptions + ["--trust-model", "always", "--encrypt", "--recipient", homedir.fingerprint]
         if signed { args += ["--sign", "--local-user", sender.fingerprint] }
         let (armor, stderr, code) = try sender.run(["--armor"] + args, input: Data("Inline secret body".utf8))
         XCTAssertEqual(code, 0, "gpg encrypt failed: \(stderr)")
@@ -732,6 +732,27 @@ final class GPGCryptoTests: XCTestCase {
         for name in ["unsigned", "stranger", "known"] {
             XCTAssertFalse(str.contains("\(name).txt"), "plain=\(str)")
             XCTAssertFalse(str.contains(Data("\(name) attachment".utf8).base64EncodedString()), "plain=\(str)")
+        }
+    }
+
+    /// gpg rejects MD5 signatures: the text read as encrypted and unsigned, and
+    /// showed attachments nobody signed (MGP-135).
+    func testDecryptInlinePGP_md5Signature_isNotUnsigned() throws {
+        let extra = try encryptedAttachmentPart("unsigned.txt", content: "unsigned attachment",
+                                                by: homedir, signed: false)
+            + encryptedAttachmentPart("sha.txt", content: "sha attachment", by: homedir, signed: true)
+        let (plain, status) = try decrypt(inlineMessageWithAttachment(
+            signed: true, attachment: Data("real".utf8), extraParts: extra,
+            gpgOptions: ["--batch", "--allow-weak-digest-algos", "--digest-algo", "MD5"]))
+
+        XCTAssertEqual(status, .signatureUnsupported(
+            reason: "Signed with key \(try homedir.subkeyID()) using MD5, which GnuPG does not accept.",
+            encrypted: true))
+        let str = try XCTUnwrap(String(data: plain, encoding: .utf8))
+        XCTAssertTrue(str.contains("Inline secret body"), "plain=\(str)")
+        XCTAssertTrue(str.contains(Data("real".utf8).base64EncodedString()), "plain=\(str)")
+        for name in ["unsigned", "sha"] {
+            XCTAssertFalse(str.contains("\(name).txt"), "plain=\(str)")
         }
     }
 

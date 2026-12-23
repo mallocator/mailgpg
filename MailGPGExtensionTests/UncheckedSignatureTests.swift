@@ -85,6 +85,26 @@ final class UncheckedSignatureTests: XCTestCase {
         XCTAssertEqual(try status(again), .encrypted(signers: []))
     }
 
+    /// A signature gpg can't check: the mail keeps its lock and text, and
+    /// another try gives the same, so the result is cached (MGP-135).
+    func testUnsupportedSignatureInsideEncryptionKeepsTheLock() throws {
+        nonisolated(unsafe) var decrypts = 0
+        let unsupported = SecurityStatus.signatureUnsupported(reason: "MD5.", encrypted: true)
+        let handler = MessageSecurityHandler(helper: .init(decrypt: { _ in
+            decrypts += 1
+            return (Data("Subject: Hi\n\nHello\n".utf8), unsupported)
+        }))
+        for _ in 1...2 {
+            let decoded = try XCTUnwrap(handler.decodedMessage(forMessageData: Self.encrypted))
+            XCTAssertEqual(try status(decoded), unsupported)
+            XCTAssertTrue(decoded.securityInformation.isEncrypted)
+            XCTAssertTrue(decoded.securityInformation.signers.isEmpty)
+            XCTAssertEqual(decoded.securityInformation.signingError?.localizedDescription, "MD5.")
+            XCTAssertEqual(decoded.rawData, Data("Subject: Hi\n\nHello\n".utf8))
+        }
+        XCTAssertEqual(decrypts, 1)
+    }
+
     /// A result that says something about the signature is still kept.
     func testInvalidSignatureIsCached() throws {
         nonisolated(unsafe) var checks = 0

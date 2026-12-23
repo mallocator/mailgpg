@@ -462,6 +462,8 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
     /// Anyone can claim that key ID in an unchecked signature, so the
     /// attachment is as unverified as the text; once the key is fetched the
     /// text is `.encrypted` and the fingerprint rule drops a forged one.
+    /// The same goes for a signature gpg can't check: the attachment is kept
+    /// when it has one from the same key ID that fails for the same reason.
     private func decryptedAttachments(of data: Data, body: Data,
                                       bodyStatus: SecurityStatus) throws -> [(filename: String, data: Data)] {
         let signedLikeTheText: (SecurityStatus) -> Bool
@@ -477,6 +479,8 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
                 guard case .keyNotFound(let keyID) = status else { return false }
                 return keyID.caseInsensitiveCompare(missingKeyID) == .orderedSame
             }
+        case .signatureUnsupported:
+            signedLikeTheText = { $0 == bodyStatus }
         default:
             return []
         }
