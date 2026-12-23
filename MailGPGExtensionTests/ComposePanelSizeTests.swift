@@ -1,0 +1,41 @@
+// ComposePanelSizeTests.swift
+// MailGPGExtensionTests
+
+import AppKit
+import XCTest
+
+/// Mail sizes the compose panel by its controller's `preferredContentSize`.
+final class ComposePanelSizeTests: XCTestCase {
+
+    /// The test process can't reach the helper, so the "helper is not running" bar appears once the
+    /// ping fails, after the panel was sized without it (MGP-117).
+    @MainActor
+    func testPanelGrowsForTheHelperBarAndTheRecipients() async throws {
+        let state = ComposeSessionState()
+        let controller = ComposeSessionViewController(state: state)
+        let window = NSWindow(contentViewController: controller)
+        window.isReleasedWhenClosed = false
+        window.orderFrontRegardless()
+        defer { window.close() }
+        let content = try XCTUnwrap(controller.children.first)
+        let withoutBar = controller.preferredContentSize
+
+        /// Waits until the panel is higher than `size` and as high as its content.
+        func waitForGrowth(from size: NSSize) async throws {
+            for _ in 0..<100 {
+                if controller.preferredContentSize.height > size.height,
+                   controller.view.frame.size == controller.preferredContentSize { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            XCTAssertGreaterThan(controller.preferredContentSize.height, size.height)
+            XCTAssertEqual(controller.preferredContentSize.width, size.width)
+            XCTAssertEqual(controller.preferredContentSize.height, content.preferredContentSize.height.rounded(.up))
+            XCTAssertEqual(controller.view.frame.size, controller.preferredContentSize)
+        }
+
+        try await waitForGrowth(from: withoutBar)
+        let withBar = controller.preferredContentSize
+        state.recipientKeyStatus = ["alice@example.com": .notFound, "bob@example.com": .notFound]
+        try await waitForGrowth(from: withBar)
+    }
+}

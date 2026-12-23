@@ -22,7 +22,10 @@ class ComposeSessionViewController: MEExtensionViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
 
-        let hosting = NSHostingController(rootView: ComposeSecurityView(state: state))
+        let hosting = NSHostingController(rootView: ComposeSecurityView(state: state) { [weak self] height in
+            // The bar and the recipients appear after the panel is sized.
+            self?.preferredContentSize.height = height.rounded(.up)
+        })
         hosting.sizingOptions = .preferredContentSize
 
         addChild(hosting)

@@ -94,9 +94,12 @@ struct ComposeSecurityView: View {
     @ObservedObject var state: ComposeSessionState
     @State private var hostAppAvailable: Bool? = nil
     @State private var showsKeys: Bool
+    /// Told the height the first page needs at the panel's width.
+    private let onHeightChange: (CGFloat) -> Void
 
-    init(state: ComposeSessionState) {
+    init(state: ComposeSessionState, onHeightChange: @escaping (CGFloat) -> Void = { _ in }) {
         self.state = state
+        self.onHeightChange = onHeightChange
         // The file dialog closed the panel: go back to where its result is.
         _showsKeys = State(initialValue: state.keyImport.isPending)
     }
@@ -213,7 +216,10 @@ struct ComposeSecurityView: View {
             .padding(.horizontal)
             .padding(.top, 40)
             .padding(.bottom, 40)
-            .frame(minWidth: 280)
+            // Without an ideal width, the helper bar asks for one long line and the height for that.
+            .frame(minWidth: 280, idealWidth: 285)
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self, of: \.size.height, action: onHeightChange)
             .navigationDestination(isPresented: $showsKeys) {
                 KeyManagementView(keyImport: state.keyImport)
             }
