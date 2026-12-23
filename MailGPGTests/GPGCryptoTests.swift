@@ -815,6 +815,66 @@ final class GPGCryptoTests: XCTestCase {
         XCTAssertFalse(str.contains("foreign.txt"), "plain=\(str)")
     }
 
+    /// The decrypted text of an inline-PGP message, checked to be labelled UTF-8.
+    private func decryptedInlineText(_ plaintext: [UInt8], partCharset: String,
+                                     armorCharset: String? = nil) throws -> String {
+        let (ciphertext, stderr, code) = try homedir.run(
+            ["--armor", "--trust-model", "always", "--encrypt", "--recipient", homedir.fingerprint],
+            input: Data(plaintext))
+        XCTAssertEqual(code, 0, "gpg encrypt failed: \(stderr)")
+        var armor = try XCTUnwrap(String(data: ciphertext, encoding: .utf8))
+        if let armorCharset {
+            armor = armor.replacingOccurrences(of: "-----BEGIN PGP MESSAGE-----\n",
+                                               with: "-----BEGIN PGP MESSAGE-----\nCharset: \(armorCharset)\n")
+        }
+        let (plain, status) = try decrypt(Data("""
+            From: sender@example.com
+            To: \(homedir.email)
+            Subject: Inline
+            Content-Type: text/plain; charset=\(partCharset)
+
+            \(armor)
+            """.utf8))
+        guard case .encrypted = status else {
+            XCTFail("Expected .encrypted, got \(status)")
+            return ""
+        }
+        let (headers, body) = svc.splitMessage(plain)
+        XCTAssertEqual(svc.foldedHeaderValue("content-type", in: headers), "text/plain; charset=utf-8")
+        return try XCTUnwrap(String(data: body, encoding: .utf8))
+    }
+
+    /// Every umlaut read as U+FFFD: the text was taken for UTF-8 whatever the
+    /// sender said.
+    func testDecryptInlinePGP_latin1TextNamedByThePart() throws {
+        let latin1: [UInt8] = [0x66, 0xFC, 0x72] // "für"
+        XCTAssertEqual(try decryptedInlineText(latin1, partCharset: "iso-8859-1"), "für")
+        XCTAssertEqual(try decryptedInlineText(latin1, partCharset: "\"ISO-8859-1\""), "für")
+        // An armour charset that is unknown or does not fit leaves it to the part.
+        for armorCharset in ["x-unknown", "utf-8", "us-ascii"] {
+            XCTAssertEqual(try decryptedInlineText(latin1, partCharset: "iso-8859-1", armorCharset: armorCharset),
+                           "für", armorCharset)
+        }
+    }
+
+    /// The armour's charset describes the encrypted text, the part's only the
+    /// armour around it: 0xE6 is "ć" in iso-8859-2 and "æ" in iso-8859-1.
+    func testDecryptInlinePGP_textNamedByTheArmorCharsetHeader() throws {
+        XCTAssertEqual(try decryptedInlineText([0x66, 0xFC, 0x72], partCharset: "utf-8", armorCharset: "ISO-8859-1"),
+                       "für")
+        XCTAssertEqual(try decryptedInlineText([0xE6], partCharset: "iso-8859-1", armorCharset: "ISO-8859-2"), "ć")
+    }
+
+    /// Many senders encrypt UTF-8 whatever the headers say.
+    func testDecryptInlinePGP_utf8TextLabelledLatin1StaysUTF8() throws {
+        XCTAssertEqual(try decryptedInlineText(Array("für".utf8), partCharset: "iso-8859-1",
+                                               armorCharset: "ISO-8859-1"), "für")
+    }
+
+    func testDecryptInlinePGP_unknownCharsetStillShowsTheText() throws {
+        XCTAssertEqual(try decryptedInlineText([0x66, 0xFC, 0x72], partCharset: "x-unknown"), "f\u{FFFD}r")
+    }
+
     /// gpg --decrypt exits 0 on a literal packet that was never encrypted.
     func testDecryptInlineStoredLiteral_isNotEncrypted() throws {
         let (stored, stderr, code) = try homedir.run(["--armor", "--store"], input: Data("not secret".utf8))

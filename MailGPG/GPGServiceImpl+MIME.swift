@@ -661,6 +661,23 @@ extension GPGServiceImpl {
         }
     }
 
+    /// The decrypted text of an inline block. Many senders encrypt UTF-8
+    /// whatever the headers say, so valid UTF-8 is read as that. Otherwise the
+    /// armour's `Charset:` (RFC 9580 6.2.2.4), which describes the encrypted
+    /// text, wins over the charset of the part around it.
+    private func inlineText(_ plaintext: Data, armor: String, partContentType: String) -> String {
+        if let text = String(data: plaintext, encoding: .utf8) { return text }
+        let armorHeaders = splitMessage(Data(armor.utf8)).headers
+        let charsets = [foldedHeaderValue("charset", in: armorHeaders),
+                        headerParameters(in: partContentType)["charset"]]
+        for case let charset? in charsets {
+            if let text = IncomingMessage.strictlyDecode(plaintext, charset: charset) { return text }
+        }
+        // No charset fits: most of the text is better than none.
+        // swiftlint:disable:next optional_data_string_conversion
+        return String(decoding: plaintext, as: UTF8.self)
+    }
+
     /// Reconstruct a complete RFC 2822 message from the outer encrypted envelope
     /// and the decrypted payload. `MEDecodedMessage` requires a full RFC 2822
     /// message, not just the raw decrypted bytes.
@@ -678,19 +695,13 @@ extension GPGServiceImpl {
     ///    text/plain and use the raw bytes as the body.
     func reconstructDecryptedMessage(original: Data, plaintext: Data,
                                      attachments: [(filename: String, data: Data)] = []) -> Data {
-        // Lenient, never nil. `String(data:encoding:.utf8)` returns nil for a
-        // body in any non-UTF-8 charset — iso-8859-1 is still common — and the
-        // `?? ""` that followed turned that into a message with no body at all.
-        // swiftlint:disable:next optional_data_string_conversion
-        let plaintextStr = String(decoding: plaintext, as: UTF8.self)
-
         // ── inline PGP: the decrypted text alone ──
         // Text around the block is neither encrypted nor signed, but shown
         // with it, it took on the block's lock and signer: anyone could wrap a
         // ciphertext Alice once sent in their own words. It stays in the raw
         // source, and so does every part that was not encrypted on its own.
         if let (envHeaders, partCT, decodedBody) = findTextPlainBody(in: original),
-           inlinePGPRange(in: decodedBody) != nil {
+           let block = inlinePGPRange(in: decodedBody) {
             log.info("decrypt: rebuilt inline PGP message as text/plain")
             let eol = lineEnding(in: envHeaders)
 
@@ -704,7 +715,8 @@ extension GPGServiceImpl {
             // character.
             let textHeaders = "Content-Type: " + withCharsetUTF8(partCT) + eol
                 + "Content-Transfer-Encoding: 8bit"
-            let normalizedBody = normalizeLineEndings(in: plaintextStr, to: eol)
+            let text = inlineText(plaintext, armor: String(decodedBody[block]), partContentType: partCT)
+            let normalizedBody = normalizeLineEndings(in: text, to: eol)
             var body = Data(normalizedBody.utf8)
             if attachments.isEmpty {
                 headers = setHeader("Content-Type", to: withCharsetUTF8(partCT), in: headers)

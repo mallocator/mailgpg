@@ -101,17 +101,21 @@ nonisolated enum IncomingMessage {
         return result
     }
 
-    /// Header text in the charset its sender named. A charset that is unknown
-    /// or does not fit reads as UTF-8 with replacement characters.
-    static func decode(_ data: Data, charset: String) -> String {
+    /// Text in the charset its sender named; nil when that is unknown or does
+    /// not fit.
+    static func strictlyDecode(_ data: Data, charset: String) -> String? {
         // "utf-8*en" names a language too (RFC 2231 5).
         let name = charset.prefix { $0 != "*" }
         let encoding = CFStringConvertIANACharSetNameToEncoding(String(name) as CFString)
-        if encoding != kCFStringEncodingInvalidId,
-           let text = String(data: data, encoding: String.Encoding(
-               rawValue: CFStringConvertEncodingToNSStringEncoding(encoding))) {
-            return text
-        }
+        guard encoding != kCFStringEncodingInvalidId else { return nil }
+        return String(data: data, encoding: String.Encoding(
+            rawValue: CFStringConvertEncodingToNSStringEncoding(encoding)))
+    }
+
+    /// Header text in the charset its sender named. A charset that is unknown
+    /// or does not fit reads as UTF-8 with replacement characters.
+    static func decode(_ data: Data, charset: String) -> String {
+        if let text = strictlyDecode(data, charset: charset) { return text }
         // The strict decode failed: most of the text is better than none.
         // swiftlint:disable:next optional_data_string_conversion
         return String(decoding: data, as: UTF8.self)

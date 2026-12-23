@@ -295,7 +295,8 @@ several keys carry it, the newest; a signed message that quotes an encrypted
 block is verified instead of being taken for encrypted; a signature inside an
 encrypted message (as mutt and KMail send it) is verified, and an encrypted
 message inside a signature is decrypted; inline-PGP mail keeps its attachments
-that were encrypted and signed like its text, also under a non-ASCII name; mail from gpg4o and Exchange
+that were encrypted and signed like its text, also under a non-ASCII name, and
+its text is read in the charset the sender named; mail from gpg4o and Exchange
 gateways, whose armour is base64-encoded, is decrypted; an encrypted message
 that cannot be decrypted says why instead of showing the raw block; a verified
 signature is no longer also shown as a `signature.asc` attachment, which could
