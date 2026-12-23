@@ -16,8 +16,7 @@ enum GPGXPCError: Int, Error {
     case hostAppNotRunning  = 1
     /// GPG binary not found at any known path on this machine.
     case gpgNotFound        = 2
-    /// GPG ran but exited with a non-zero status. The error's
-    /// `localizedDescription` contains the stderr output.
+    /// GPG ran but failed. The error's `localizedDescription` says why.
     case gpgFailed          = 3
     /// The requested key was not found locally or on the keyserver.
     case keyNotFound        = 4

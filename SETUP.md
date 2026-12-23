@@ -403,6 +403,13 @@ panel and the send's error say why. The Autocrypt header names the key that
 signs; the Sent copy can still use a key that only encrypts. Tested with real
 `gpg`, not tried in Mail.
 
+**A failed send says why** (`sendFailure` in `MailGPG/GPGServiceImpl+Parsing.swift`):
+a cancelled prompt, a wrong passphrase, a missing pinentry, a recipient key
+gpg can't use (named), an own key it can't use, or a rejected `gpg.conf`. The
+reason comes from gpg's status lines, the same in every language; any other
+failure shows gpg's error code and its own words. Tested with real `gpg`, not
+tried in Mail.
+
 Checked in Mail 16.0 on 2026-11-15: a Cc typed and sent at once went out
 encrypted to it too; its key resolved before `encode`, so "Still looking up
 keys" did not appear. Send Later encodes when you press Schedule, while the

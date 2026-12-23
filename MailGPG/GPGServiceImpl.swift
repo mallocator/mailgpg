@@ -211,26 +211,6 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
     // MARK: - RFC 2822 / MIME helpers — see GPGServiceImpl+MIME.swift
     // MARK: - Colon-format key parser + GPG status parsers — see GPGServiceImpl+Parsing.swift
 
-    // MARK: - Error helpers
-
-    /// Maps GPG sign/encrypt stderr to a user-readable message.
-    /// Detects the "unusable secret key" case that occurs when a YubiKey or
-    /// OpenPGP smartcard key stub can't be accessed via scdaemon.
-    private func signError(code: Int32, stderr: String) -> String {
-        log.error("signError: exit=\(code)")
-        let lower = stderr.lowercased()
-        if lower.contains("unusable") || lower.contains("unbrauchbar") {
-            if lower.contains("public") || lower.contains("öffentlich") {
-                return "Cannot encrypt: a recipient's public key is unusable (revoked or expired). " +
-                       "(gpg: \(stderr.trimmingCharacters(in: .whitespacesAndNewlines)))"
-            }
-            return "Cannot sign: the secret key is not accessible. " +
-                   "If your key is on a YubiKey or smartcard, make sure it is inserted. " +
-                   "(gpg: \(stderr.trimmingCharacters(in: .whitespacesAndNewlines)))"
-        }
-        return "gpg sign failed (exit \(code)): \(stderr)"
-    }
-
     // MARK: - Diagnostics
 
     func ping(reply: @escaping (String?, Error?) -> Void) {
@@ -335,9 +315,9 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
                 reply(buildSignedMessage(original: data, signedPart: signedPart, signature: sigData,
                                          micalg: try micalg(fromSignStatus: status)), nil)
             } else {
-                let msg = signError(code: code, stderr: stderr)
                 log.error("sign: gpg failed with exit=\(code)")
-                throw GPGXPCError.make(.gpgFailed, message: msg)
+                throw GPGXPCError.make(.gpgFailed,
+                    message: sendFailure(status: status, stderr: stderr, exitCode: code))
             }
         } catch {
             Self.logNSError(error as NSError, prefix: "sign: error")
@@ -365,10 +345,11 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
                         "--trust-model", "always"]
             for fp in recipientFingerprints { args += ["--recipient", fp] }
             for fp in hiddenRecipientFingerprints { args += ["--hidden-recipient", fp] }
-            let (encData, stderr, code) = try gpg(args, input: innerMIME)
+            let (encData, stderr, status, code) = try gpgWithStatus(args, input: innerMIME)
             guard code == 0 else {
+                log.error("encrypt: gpg failed with exit=\(code)")
                 throw GPGXPCError.make(.gpgFailed,
-                    message: "gpg encrypt failed (exit \(code)): \(stderr)")
+                    message: sendFailure(status: status, stderr: stderr, exitCode: code))
             }
             reply(buildEncryptedMessage(original: data, encrypted: encData), nil)
         } catch {
@@ -399,9 +380,11 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
             for fp in recipientFingerprints { args += ["--recipient", fp] }
             for fp in hiddenRecipientFingerprints { args += ["--hidden-recipient", fp] }
             log.info("signAndEncrypt: invoking gpg for \(recipientFingerprints.count) recipient(s), \(hiddenRecipientFingerprints.count) hidden")
-            let (encData, stderr, code) = try gpg(args, input: innerMIME)
+            let (encData, stderr, status, code) = try gpgWithStatus(args, input: innerMIME)
             guard code == 0 else {
-                throw GPGXPCError.make(.gpgFailed, message: signError(code: code, stderr: stderr))
+                log.error("signAndEncrypt: gpg failed with exit=\(code)")
+                throw GPGXPCError.make(.gpgFailed,
+                    message: sendFailure(status: status, stderr: stderr, exitCode: code))
             }
             reply(buildEncryptedMessage(original: data, encrypted: encData), nil)
         } catch {

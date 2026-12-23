@@ -268,15 +268,10 @@ extension GPGServiceImpl {
             }
         }
 
-        switch keyError {
-        case 99, 198: // GPG_ERR_CANCELED, GPG_ERR_FULLY_CANCELED
-            return "The passphrase prompt was cancelled. Open the message again to be asked again."
-        case 11: // GPG_ERR_BAD_PASSPHRASE
-            return "The passphrase was wrong. Open the message again to be asked again."
-        case .some(let code) where code != noSecretKey:
-            return "GnuPG could not use your secret key (GnuPG error \(code)). If the key is on a YubiKey or "
+        if let keyError, keyError != noSecretKey {
+            return promptFailure(code: keyError, retry: "Open")
+                ?? "GnuPG could not use your secret key (GnuPG error \(keyError)). If the key is on a YubiKey or "
                 + "smartcard, make sure it is inserted; otherwise check pinentry in MailGPG's diagnostics."
-        default: break
         }
         if keyError != nil || !missingKeys.isEmpty {
             // A hidden recipient's key ID is all zeros.
@@ -286,6 +281,52 @@ extension GPGServiceImpl {
         }
         return configurationFailure(status: status)
             ?? "The encrypted data is damaged or incomplete. Ask the sender to send it again."
+    }
+
+    /// Why signing or encrypting a message failed, in words for the sender,
+    /// from gpg's status lines. The passphrase prompt's error in `FAILURE`
+    /// decides first, then an unusable key. `stderr` is in the user's language
+    /// and only shown, for a failure that has no words here.
+    func sendFailure(status: String, stderr: String, exitCode: Int32) -> String {
+        var error: UInt32?
+        var unusableKey: String?
+        for line in status.components(separatedBy: "\n") {
+            let fields = line.components(separatedBy: " ")
+            switch statusKeyword(of: line) {
+            case "FAILURE" where fields.count >= 4:
+                error = error ?? UInt32(fields[3]).map { $0 & 0xFFFF }
+            case "INV_RECP" where fields.count >= 4:
+                unusableKey = unusableKey ?? "Cannot encrypt to the key \(fields[3...].joined(separator: " ")). "
+                    + "It is missing, revoked or expired, or has no part that can encrypt."
+            case "INV_SGNR":
+                unusableKey = unusableKey ?? "Cannot sign: the secret key is not accessible. "
+                    + "If your key is on a YubiKey or smartcard, make sure it is inserted."
+            default: break
+            }
+        }
+
+        if let error, let reason = promptFailure(code: error, retry: "Send") { return reason }
+        if error == 85 { // GPG_ERR_NO_PIN_ENTRY
+            return "GnuPG could not ask for your passphrase, because it found no pinentry. "
+                + "MailGPG's diagnostics show how to set it up."
+        }
+        if let reason = unusableKey ?? configurationFailure(status: status) { return reason }
+        let code = error.map { "GnuPG error \($0)" } ?? "exit code \(exitCode)"
+        let words = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        return "GnuPG could not sign or encrypt the message (\(code))." + (words.isEmpty ? "" : " It says: \(words)")
+    }
+
+    /// The reason when the user cancelled the passphrase prompt or mistyped,
+    /// from a libgpg-error code. `retry` is what brings the prompt back.
+    private func promptFailure(code: UInt32, retry: String) -> String? {
+        switch code {
+        case 99, 198: // GPG_ERR_CANCELED, GPG_ERR_FULLY_CANCELED
+            return "The passphrase prompt was cancelled. \(retry) the message again to be asked again."
+        case 11: // GPG_ERR_BAD_PASSPHRASE
+            return "The passphrase was wrong. \(retry) the message again to be asked again."
+        default:
+            return nil
+        }
     }
 
     /// The reason when gpg stopped at its own options, before reading any
