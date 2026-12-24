@@ -4,13 +4,33 @@
 import MailKit
 import XCTest
 
-private final class ResentMessage: MEMessage {
+private class ResentMessage: MEMessage {
     override var fromAddress: MEEmailAddress { MEEmailAddress(rawString: "Me <me@example.com>") }
     override var toAddresses: [MEEmailAddress] { [] }
     override var ccAddresses: [MEEmailAddress] { [] }
     override var bccAddresses: [MEEmailAddress] { [] }
     override var headers: [String: [String]]? { ["X-Universally-Unique-Identifier": ["MGP-107"]] }
     override var rawData: Data? { Data("From: Me <me@example.com>\r\nSubject: Hi\r\n\r\nHello".utf8) }
+}
+
+/// Plain mail from a compose window, which gave it the session header.
+private final class SessionMessage: ResentMessage {
+    static let id = UUID().uuidString
+
+    override var headers: [String: [String]]? { ["X-Mailgpg-Sessionid": [Self.id]] }
+    override var rawData: Data? {
+        Data("Subject: Hi\r\nX-Mailgpg-Sessionid: \(Self.id)\r\nTo: a@example.com\r\n\r\nHello".utf8)
+    }
+}
+
+/// Has a recipient, but no compose window that looked up the key.
+private final class AddressedMessage: ResentMessage {
+    override var toAddresses: [MEEmailAddress] { [MEEmailAddress(rawString: "alice@mgp152.invalid")] }
+}
+
+private final class Unsecured: MEComposeContext {
+    override var shouldSign: Bool { false }
+    override var shouldEncrypt: Bool { false }
 }
 
 private final class SignOnly: MEComposeContext {
@@ -38,15 +58,17 @@ private final class FakeMac: @unchecked Sendable {
     var keys = [key("OLD", created: 1), key("NEW", created: 2)]
     var preferred: String? = "OLD"
     var hidesSubject = false
+    var failure: NSError?
     private var encodes = 0
 
-    static func key(_ fingerprint: String, created: TimeInterval) -> KeyInfo {
+    static func key(_ fingerprint: String, created: TimeInterval, canEncrypt: Bool = true) -> KeyInfo {
         KeyInfo(fingerprint: fingerprint, keyID: "ID", email: "me@example.com", name: "", trustLevel: .ultimate,
                 validity: .full, hasSecretKey: true, expiresAt: nil, createdAt: Date(timeIntervalSince1970: created),
-                isRevoked: false, emails: ["me@example.com"])
+                isRevoked: false, emails: ["me@example.com"], canEncrypt: canEncrypt)
     }
 
-    private func output(signer: String?, to recipients: [String]) -> Data {
+    private func output(signer: String?, to recipients: [String]) throws -> Data {
+        if let failure { throw failure }
         encodes += 1
         return Data("\(encodes) signer=\(signer ?? "-") to=\(recipients) hidden=\(hidesSubject)".utf8)
     }
@@ -56,9 +78,24 @@ private final class FakeMac: @unchecked Sendable {
             secretKeys: { self.keys },
             preferredKey: { self.preferred },
             hidesSubject: { self.hidesSubject },
-            sign: { self.output(signer: $1, to: []) },
-            encrypt: { self.output(signer: nil, to: $1.visible) },
-            signAndEncrypt: { self.output(signer: $1, to: $2.visible) })
+            sign: { try self.output(signer: $1, to: []) },
+            encrypt: { try self.output(signer: nil, to: $1.visible) },
+            signAndEncrypt: { try self.output(signer: $1, to: $2.visible) })
+    }
+}
+
+private extension XCTestCase {
+    /// What `encode` answers. A second answer fails the test.
+    func encode<M: MEMessage, C: MEComposeContext>(
+        _ message: M.Type, _ context: C.Type, with handler: MessageSecurityHandler) -> MEMessageEncodingResult? {
+        let answered = expectation(description: "encode answered")
+        nonisolated(unsafe) var answer: MEMessageEncodingResult?
+        handler.encode(makeFake(message), composeContext: makeFake(context)) {
+            answer = $0
+            answered.fulfill()
+        }
+        wait(for: [answered], timeout: 10)
+        return answer
     }
 }
 
@@ -78,14 +115,8 @@ final class EncodeCacheTests: XCTestCase {
     }
 
     private func send<C: MEComposeContext>(_ context: C.Type, with handler: MessageSecurityHandler) -> String? {
-        let answered = expectation(description: "encode answered")
-        nonisolated(unsafe) var encoded: Data?
-        handler.encode(makeFake(ResentMessage.self), composeContext: makeFake(context)) {
-            encoded = $0.encodedMessage?.rawData
-            answered.fulfill()
-        }
-        wait(for: [answered], timeout: 10)
-        return encoded.flatMap { String(data: $0, encoding: .utf8) }
+        encode(ResentMessage.self, context, with: handler)?.encodedMessage
+            .flatMap { String(data: $0.rawData, encoding: .utf8) }
     }
 
     /// Mail encodes one message several times: after the first, `encode`
@@ -143,5 +174,87 @@ final class EncodeCacheTests: XCTestCase {
         XCTAssertEqual(send(EncryptOnly.self, with: handler), #"1 signer=- to=["OLD"] hidden=false"#)
         mac.preferred = "NEW"
         XCTAssertEqual(send(EncryptOnly.self, with: handler), #"2 signer=- to=["NEW"] hidden=false"#)
+    }
+}
+
+/// What Mail gets back on each path through `encode`: it sends the mail as
+/// written when there is neither a message nor an error (MGP-152).
+final class EncodeResultTests: XCTestCase {
+
+    private func encode<M: MEMessage, C: MEComposeContext>(
+        _ message: M.Type, _ context: C.Type, on mac: FakeMac = FakeMac()) throws -> MEMessageEncodingResult {
+        try XCTUnwrap(encode(message, context, with: MessageSecurityHandler(helper: mac.helper)))
+    }
+
+    func testResultSaysWhatWasDone() throws {
+        func check<C: MEComposeContext>(_ context: C.Type, signed: Bool, encrypted: Bool) throws {
+            let result = try encode(ResentMessage.self, context)
+            let message = try XCTUnwrap(result.encodedMessage, "\(context)")
+            XCTAssertEqual(message.isSigned, signed, "\(context)")
+            XCTAssertEqual(message.isEncrypted, encrypted, "\(context)")
+            XCTAssertNil(result.signingError, "\(context)")
+            XCTAssertNil(result.encryptionError, "\(context)")
+        }
+        try check(SignOnly.self, signed: true, encrypted: false)
+        try check(EncryptOnly.self, signed: false, encrypted: true)
+        try check(SignAndEncrypt.self, signed: true, encrypted: true)
+    }
+
+    func testPlainMailPassesThroughUnchanged() throws {
+        let result = try encode(ResentMessage.self, Unsecured.self)
+        XCTAssertNil(result.encodedMessage)
+        XCTAssertNil(result.signingError)
+        XCTAssertNil(result.encryptionError)
+    }
+
+    func testPlainMailLosesTheSessionHeaderOnly() throws {
+        let result = try encode(SessionMessage.self, Unsecured.self)
+        let message = try XCTUnwrap(result.encodedMessage)
+        XCTAssertEqual(message.rawData, Data("Subject: Hi\r\nTo: a@example.com\r\n\r\nHello".utf8))
+        XCTAssertFalse(message.isSigned)
+        XCTAssertFalse(message.isEncrypted)
+        XCTAssertNil(result.signingError)
+        XCTAssertNil(result.encryptionError)
+    }
+
+    func testNoSigningKeyIsASigningError() throws {
+        let mac = FakeMac()
+        mac.keys = []
+        let result = try encode(ResentMessage.self, SignAndEncrypt.self, on: mac)
+        XCTAssertNil(result.encodedMessage)
+        XCTAssertEqual(result.signingError.flatMap { GPGXPCError(nsError: $0) }, .keyNotFound)
+        XCTAssertNil(result.encryptionError)
+    }
+
+    func testNoOwnKeyThatCanEncryptIsAnEncryptionError() throws {
+        let mac = FakeMac()
+        mac.keys = [FakeMac.key("SIGNS", created: 1, canEncrypt: false)]
+        let result = try encode(ResentMessage.self, SignAndEncrypt.self, on: mac)
+        XCTAssertNil(result.encodedMessage)
+        XCTAssertNil(result.signingError)
+        XCTAssertEqual(result.encryptionError as NSError?, OutgoingMessage.noSentCopyKeyError())
+    }
+
+    func testRefusedRecipientIsAnEncryptionError() throws {
+        let result = try encode(AddressedMessage.self, SignAndEncrypt.self)
+        XCTAssertNil(result.encodedMessage)
+        XCTAssertNil(result.signingError)
+        XCTAssertEqual((result.encryptionError as NSError?)?.code, 7, "no compose window is known")
+    }
+
+    /// The error goes to each thing Mail asked for.
+    func testFailedEncodeIsAnError() throws {
+        let mac = FakeMac()
+        let failure = GPGXPCError.make(.gpgFailed, message: "gpg said no")
+        mac.failure = failure
+        func check<C: MEComposeContext>(_ context: C.Type, signing: NSError?, encryption: NSError?) throws {
+            let result = try encode(ResentMessage.self, context, on: mac)
+            XCTAssertNil(result.encodedMessage, "\(context)")
+            XCTAssertEqual(result.signingError as NSError?, signing, "\(context)")
+            XCTAssertEqual(result.encryptionError as NSError?, encryption, "\(context)")
+        }
+        try check(SignOnly.self, signing: failure, encryption: nil)
+        try check(EncryptOnly.self, signing: nil, encryption: failure)
+        try check(SignAndEncrypt.self, signing: failure, encryption: failure)
     }
 }

@@ -229,6 +229,51 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
     }
 
     func encode(_ message: MEMessage, composeContext: MEComposeContext, completionHandler: @escaping @Sendable (MEMessageEncodingResult) -> Void) {
+        switch prepare(message, composeContext: composeContext) {
+        case .answer(let result):
+            completionHandler(result)
+        case .draft(let body, let id, let sender):
+            Task { [drafts] in completionHandler(await drafts.encode(body, id: id, sender: sender)) }
+        case .secure(let outgoing):
+            Task {
+                let result: MEMessageEncodingResult
+                do {
+                    result = try await self.secure(outgoing)
+                } catch {
+                    let nsError = error as NSError
+                    Self.logNSError(nsError, prefix: "encode: failed")
+                    result = MEMessageEncodingResult(
+                        encodedMessage: nil,
+                        signingError: outgoing.shouldSign ? nsError : nil,
+                        encryptionError: outgoing.shouldEncrypt ? nsError : nil)
+                }
+                completionHandler(result)
+            }
+        }
+    }
+
+    /// What `secure` needs of a message to sign or encrypt.
+    private struct OutgoingInputs {
+        let shouldSign: Bool
+        let shouldEncrypt: Bool
+        let messageID: String?
+        let sender: String
+        let visibleAddresses: [String]
+        let blindAddresses: [String]
+        /// Without the user's own key, which `secure` adds.
+        let recipients: OutgoingMessage.Recipients
+        let body: Data
+    }
+
+    private enum Preparation {
+        /// Nothing left to do: Mail gets this result.
+        case answer(MEMessageEncodingResult)
+        case draft(Data, id: String?, sender: String)
+        case secure(OutgoingInputs)
+    }
+
+    /// The checks that need no helper.
+    private func prepare(_ message: MEMessage, composeContext: MEComposeContext) -> Preparation {
         let shouldSign    = composeContext.shouldSign
         let shouldEncrypt = composeContext.shouldEncrypt
 
@@ -239,15 +284,13 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
         if isDraft, drafts.applies(toDraft: messageID, shouldEncrypt: shouldEncrypt) {
             guard let body = message.rawData else {
                 log.error("encode: message.rawData is nil — cannot encrypt the draft")
-                completionHandler(MEMessageEncodingResult(
+                return .answer(MEMessageEncodingResult(
                     encodedMessage: nil, signingError: nil,
                     encryptionError: OutgoingMessage.missingDataErrors(
                         shouldSign: false, shouldEncrypt: true).encryption))
-                return
             }
             let sender = message.fromAddress.bareAddress
-            Task { [drafts] in completionHandler(await drafts.encode(body, id: messageID, sender: sender)) }
-            return
+            return .draft(body, id: messageID, sender: sender)
         }
 
         guard shouldSign || shouldEncrypt else {
@@ -255,23 +298,20 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
             // as sent with MailGPG.
             guard header("x-mailgpg-sessionid", in: message) != nil, let raw = message.rawData else {
                 log.info("encode: no sign/encrypt requested — passing through unchanged")
-                completionHandler(MEMessageEncodingResult(encodedMessage: nil, signingError: nil, encryptionError: nil))
-                return
+                return .answer(MEMessageEncodingResult(encodedMessage: nil, signingError: nil, encryptionError: nil))
             }
             log.info("encode: no sign/encrypt requested — removing the session header only")
             let plain = MEEncodedOutgoingMessage(
                 rawData: RawMessage.removingHeader("x-mailgpg-sessionid", from: raw),
                 isSigned: false, isEncrypted: false)
-            completionHandler(MEMessageEncodingResult(encodedMessage: plain, signingError: nil, encryptionError: nil))
-            return
+            return .answer(MEMessageEncodingResult(encodedMessage: plain, signingError: nil, encryptionError: nil))
         }
 
         guard let body = message.rawData else {
             log.error("encode: message.rawData is nil — cannot sign/encrypt")
             let errors = OutgoingMessage.missingDataErrors(shouldSign: shouldSign, shouldEncrypt: shouldEncrypt)
-            completionHandler(MEMessageEncodingResult(
+            return .answer(MEMessageEncodingResult(
                 encodedMessage: nil, signingError: errors.signing, encryptionError: errors.encryption))
-            return
         }
 
         log.info("encode: rawData size=\(body.count) bytes")
@@ -279,8 +319,7 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
         // Nobody but the user reads a draft, so it is not signed.
         if isDraft {
             log.info("encode: draft without encryption — passing through unchanged")
-            completionHandler(MEMessageEncodingResult(encodedMessage: nil, signingError: nil, encryptionError: nil))
-            return
+            return .answer(MEMessageEncodingResult(encodedMessage: nil, signingError: nil, encryptionError: nil))
         }
 
         // `rawString` is the full RFC 2822 form — "Ravi <ravi@example.com>",
@@ -308,140 +347,131 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
                 recipients = resolved
             case .failure(let problem):
                 log.error("encode: refusing to encrypt — \(String(describing: problem), privacy: .private)")
-                completionHandler(MEMessageEncodingResult(
+                return .answer(MEMessageEncodingResult(
                     encodedMessage: nil, signingError: nil,
                     encryptionError: Self.encryptionError(for: problem)))
-                return
             }
         }
 
-        Task { [helper, recipients] in
-            do {
-                let encodedData: MEEncodedOutgoingMessage
+        return .secure(OutgoingInputs(
+            shouldSign: shouldSign, shouldEncrypt: shouldEncrypt, messageID: messageID, sender: senderEmail,
+            visibleAddresses: visibleAddresses, blindAddresses: blindAddresses, recipients: recipients, body: body))
+    }
 
-                // Look up the sender's secret key for signing and/or encrypting
-                // to the sender's own key (so the sent copy stays readable).
-                log.info("encode: fetching secret keys via XPC…")
-                let secretKeys = try await helper.secretKeys()
-                let usable = secretKeys.filter { $0.isUsable() }
-                log.info("encode: \(usable.count) usable key(s) of \(secretKeys.count) total")
+    /// Signs and encrypts as Mail asked, or answers with the reason it can't.
+    private func secure(_ outgoing: OutgoingInputs) async throws -> MEMessageEncodingResult {
+        let encodedData: MEEncodedOutgoingMessage
 
-                // Signing must use the key that belongs to the From address;
-                // OutgoingMessage.signingKey says which of them.
-                let preferredFingerprint = await helper.preferredKey()
-                let signerKey = OutgoingMessage.signingKey(
-                    for: senderEmail, in: usable, preferred: preferredFingerprint)
-                if shouldSign && signerKey == nil {
-                    log.error("encode: no usable secret key found for sender")
-                    completionHandler(MEMessageEncodingResult(
-                        encodedMessage: nil,
-                        signingError: GPGXPCError.make(
-                            .keyNotFound,
-                            message: OutgoingMessage.noSigningKeyReason(for: senderEmail, in: secretKeys)),
-                        encryptionError: nil))
-                    return
-                }
+        // Look up the sender's secret key for signing and/or encrypting
+        // to the sender's own key (so the sent copy stays readable).
+        log.info("encode: fetching secret keys via XPC…")
+        let secretKeys = try await helper.secretKeys()
+        let usable = secretKeys.filter { $0.isUsable() }
+        log.info("encode: \(usable.count) usable key(s) of \(secretKeys.count) total")
 
-                // When encrypting, include a key of ours so the sent copy is
-                // decryptable. Without this, Mail's indexer calls decodedMessage on
-                // the sent message, decryption fails, and the error triggers a KVO
-                // re-entrancy crash in Mail.app.
-                var recipients = recipients
-                if shouldEncrypt {
-                    guard let sentCopyKey = OutgoingMessage.sentCopyKey(
-                        for: senderEmail, in: usable, preferred: preferredFingerprint) else {
-                        log.error("encode: refusing to encrypt — no own key can encrypt")
-                        completionHandler(MEMessageEncodingResult(
-                            encodedMessage: nil, signingError: nil,
-                            encryptionError: OutgoingMessage.noSentCopyKeyError()))
-                        return
-                    }
-                    recipients.visible.append(sentCopyKey.fingerprint)
-                    log.info("encode: added own key to encryption recipients")
-                }
+        // Signing must use the key that belongs to the From address;
+        // OutgoingMessage.signingKey says which of them.
+        let preferredFingerprint = await helper.preferredKey()
+        let signerKey = OutgoingMessage.signingKey(
+            for: outgoing.sender, in: usable, preferred: preferredFingerprint)
+        if outgoing.shouldSign && signerKey == nil {
+            log.error("encode: no usable secret key found for sender")
+            return MEMessageEncodingResult(
+                encodedMessage: nil,
+                signingError: GPGXPCError.make(
+                    .keyNotFound,
+                    message: OutgoingMessage.noSigningKeyReason(for: outgoing.sender, in: secretKeys)),
+                encryptionError: nil)
+        }
 
-                // Mail calls encode() more than once per message. The key holds
-                // everything that decides the output, so an edited, re-addressed or
-                // incomplete copy (MGP-26: a Send's first call has an empty text/plain
-                // part) is encoded afresh rather than handed another call's ciphertext.
-                // Looked up only now: the user's own keys are part of it.
-                let cacheKey = OutgoingMessage.cacheKey(
-                    messageUUID: messageID,
-                    signer: shouldSign ? signerKey?.fingerprint : nil, shouldEncrypt: shouldEncrypt,
-                    hidesSubject: helper.hidesSubject(),
-                    addresses: visibleAddresses + blindAddresses.map { "bcc:" + $0 },
-                    recipients: recipients, rawData: body)
-                if let cached = self.cachedEncodeResult(for: cacheKey) {
-                    log.info("encode: cache hit (\(body.count) bytes)")
-                    completionHandler(cached)
-                    return
-                }
+        // When encrypting, include a key of ours so the sent copy is
+        // decryptable. Without this, Mail's indexer calls decodedMessage on
+        // the sent message, decryption fails, and the error triggers a KVO
+        // re-entrancy crash in Mail.app.
+        var recipients = outgoing.recipients
+        if outgoing.shouldEncrypt {
+            guard let sentCopyKey = OutgoingMessage.sentCopyKey(
+                for: outgoing.sender, in: usable, preferred: preferredFingerprint) else {
+                log.error("encode: refusing to encrypt — no own key can encrypt")
+                return MEMessageEncodingResult(
+                    encodedMessage: nil, signingError: nil,
+                    encryptionError: OutgoingMessage.noSentCopyKeyError())
+            }
+            recipients.visible.append(sentCopyKey.fingerprint)
+            log.info("encode: added own key to encryption recipients")
+        }
 
-                if shouldSign, let signerKey {
-                    log.info("encode: signing with selected sender key")
+        // Mail calls encode() more than once per message. The key holds
+        // everything that decides the output, so an edited, re-addressed or
+        // incomplete copy (MGP-26: a Send's first call has an empty text/plain
+        // part) is encoded afresh rather than handed another call's ciphertext.
+        // Looked up only now: the user's own keys are part of it.
+        let cacheKey = OutgoingMessage.cacheKey(
+            messageUUID: outgoing.messageID,
+            signer: outgoing.shouldSign ? signerKey?.fingerprint : nil, shouldEncrypt: outgoing.shouldEncrypt,
+            hidesSubject: helper.hidesSubject(),
+            addresses: outgoing.visibleAddresses + outgoing.blindAddresses.map { "bcc:" + $0 },
+            recipients: recipients, rawData: outgoing.body)
+        if let cached = self.cachedEncodeResult(for: cacheKey) {
+            log.info("encode: cache hit (\(outgoing.body.count) bytes)")
+            return cached
+        }
 
-                    if shouldEncrypt {
-                        log.info("encode: sign+encrypt to \(recipients.visible.count) recipient(s), \(recipients.hidden.count) hidden")
-                        encodedData = MEEncodedOutgoingMessage(
-                            rawData: try await helper.signAndEncrypt(body, signerKey.fingerprint, recipients),
-                            isSigned: true, isEncrypted: true)
-                        log.info("encode: sign+encrypt succeeded")
-                    } else {
-                        encodedData = MEEncodedOutgoingMessage(
-                            rawData: try await helper.sign(body, signerKey.fingerprint),
-                            isSigned: true, isEncrypted: false)
-                        log.info("encode: sign succeeded")
-                    }
-                } else {
-                    log.info("encode: encrypt-only to \(recipients.visible.count) recipient(s), \(recipients.hidden.count) hidden")
-                    encodedData = MEEncodedOutgoingMessage(
-                        rawData: try await helper.encrypt(body, recipients),
-                        isSigned: false, isEncrypted: true)
-                    log.info("encode: encrypt succeeded")
-                }
+        if outgoing.shouldSign, let signerKey {
+            log.info("encode: signing with selected sender key")
 
-                log.info("encode: encoded \(encodedData.rawData.count) bytes")
+            if outgoing.shouldEncrypt {
+                log.info("encode: sign+encrypt to \(recipients.visible.count) recipient(s), \(recipients.hidden.count) hidden")
+                encodedData = MEEncodedOutgoingMessage(
+                    rawData: try await helper.signAndEncrypt(outgoing.body, signerKey.fingerprint, recipients),
+                    isSigned: true, isEncrypted: true)
+                log.info("encode: sign+encrypt succeeded")
+            } else {
+                encodedData = MEEncodedOutgoingMessage(
+                    rawData: try await helper.sign(outgoing.body, signerKey.fingerprint),
+                    isSigned: true, isEncrypted: false)
+                log.info("encode: sign succeeded")
+            }
+        } else {
+            log.info("encode: encrypt-only to \(recipients.visible.count) recipient(s), \(recipients.hidden.count) hidden")
+            encodedData = MEEncodedOutgoingMessage(
+                rawData: try await helper.encrypt(outgoing.body, recipients),
+                isSigned: false, isEncrypted: true)
+            log.info("encode: encrypt succeeded")
+        }
 
-                // Evidence for next time: these addresses demonstrably accept
-                // encrypted mail from us.
-                if shouldEncrypt {
-                    for email in Set(visibleAddresses + blindAddresses) where !email.isEmpty {
-                        GPGService.shared.recordEncryptedSend(to: email)
-                    }
-                }
+        log.info("encode: encoded \(encodedData.rawData.count) bytes")
 
-                let encodeResult = MEMessageEncodingResult(encodedMessage: encodedData, signingError: nil, encryptionError: nil)
-
-                // Cache both the encode result (so subsequent encode calls for
-                // the same message return instantly) and a pre-built decoded
-                // message (so decodedMessage() on the encrypted output also
-                // returns instantly without a GPG decrypt).
-                if let cacheKey {
-                    self.storeEncodeResult(encodeResult, for: cacheKey)
-                }
-                // Pre-build the decoded form so Mail's indexer does not decrypt
-                // the Sent copy we just produced. Keyed by the hash of the
-                // ciphertext, which is exactly the bytes Mail will hand back.
-                let status = OutgoingMessage.sentCopyStatus(
-                    of: body, shouldSign: shouldSign, shouldEncrypt: shouldEncrypt, signerKey: signerKey)
-                if let decoded = Self.makeDecodedMessage(data: body, status: status,
-                                                         wasEncrypted: shouldEncrypt) {
-                    self.decodeCache.store(decoded, for: Self.contentKey(encodedData.rawData))
-                    log.info("encode: cached decoded form under content hash")
-                }
-
-                log.info("encode: calling completionHandler with \(encodedData.rawData.count) bytes")
-                completionHandler(encodeResult)
-
-            } catch {
-                let nsError = error as NSError
-                Self.logNSError(nsError, prefix: "encode: failed")
-                completionHandler(MEMessageEncodingResult(
-                    encodedMessage: nil,
-                    signingError: shouldSign ? nsError : nil,
-                    encryptionError: shouldEncrypt ? nsError : nil))
+        // Evidence for next time: these addresses demonstrably accept
+        // encrypted mail from us.
+        if outgoing.shouldEncrypt {
+            for email in Set(outgoing.visibleAddresses + outgoing.blindAddresses) where !email.isEmpty {
+                GPGService.shared.recordEncryptedSend(to: email)
             }
         }
+
+        let encodeResult = MEMessageEncodingResult(encodedMessage: encodedData, signingError: nil, encryptionError: nil)
+
+        // Cache both the encode result (so subsequent encode calls for
+        // the same message return instantly) and a pre-built decoded
+        // message (so decodedMessage() on the encrypted output also
+        // returns instantly without a GPG decrypt).
+        if let cacheKey {
+            self.storeEncodeResult(encodeResult, for: cacheKey)
+        }
+        // Pre-build the decoded form so Mail's indexer does not decrypt
+        // the Sent copy we just produced. Keyed by the hash of the
+        // ciphertext, which is exactly the bytes Mail will hand back.
+        let status = OutgoingMessage.sentCopyStatus(
+            of: outgoing.body, shouldSign: outgoing.shouldSign, shouldEncrypt: outgoing.shouldEncrypt, signerKey: signerKey)
+        if let decoded = Self.makeDecodedMessage(data: outgoing.body, status: status,
+                                                 wasEncrypted: outgoing.shouldEncrypt) {
+            self.decodeCache.store(decoded, for: Self.contentKey(encodedData.rawData))
+            log.info("encode: cached decoded form under content hash")
+        }
+
+        log.info("encode: calling completionHandler with \(encodedData.rawData.count) bytes")
+        return encodeResult
     }
 
     // MARK: - Session lookup
