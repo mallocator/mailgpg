@@ -390,6 +390,7 @@ extension GPGServiceImpl {
     }
 
     /// Export a public key in binary form for Autocrypt `keydata`.
+    /// --no-armor because an `armor` in gpg.conf would turn it into ASCII.
     /// --export-options export-minimal strips third-party signatures, which
     /// keeps the header small and avoids republishing other people's
     /// certifications through your mail. The filter keeps the user ID for
@@ -401,7 +402,7 @@ extension GPGServiceImpl {
                 fingerprint, fieldName: "fingerprint", allowShort: false)
             let addr = try validatedAutocryptAddress(addr)
             let (out, stderr, code) = try gpg(
-                ["--export", "--export-options", "export-minimal",
+                ["--no-armor", "--export", "--export-options", "export-minimal",
                  "--export-filter", "keep-uid=mbox = \(addr)", fingerprint])
             guard code == 0, !out.isEmpty else {
                 throw GPGXPCError.make(.gpgFailed, message: "gpg export failed: \(stderr)")

@@ -223,6 +223,17 @@ final class GPGKeyManagementTests: XCTestCase {
         XCTAssertEqual(listing.filter { $0.hasPrefix("pub:") }.count, 1)
     }
 
+    /// `armor` in gpg.conf put ASCII armour into `keydata` (MGP-148).
+    func testAutocryptExportIsBinaryWithArmorInConfig() throws {
+        let (expected, _) = exportAutocrypt(addr: homedir.email)
+        try "armor\n".write(toFile: homedir.path + "/gpg.conf", atomically: true, encoding: .utf8)
+        let (keyData, error) = exportAutocrypt(addr: homedir.email)
+        XCTAssertNil(error)
+        XCTAssertEqual(try XCTUnwrap(keyData), try XCTUnwrap(expected))
+        // The top bit marks an OpenPGP packet; armour is ASCII.
+        XCTAssertEqual(keyData?.first.map { $0 & 0x80 }, 0x80)
+    }
+
     /// gpg exits 0 here and writes the key without any user ID.
     func testAutocryptExportFailsWithoutSenderUID() {
         let (keyData, error) = exportAutocrypt(addr: "someone@example.com")
