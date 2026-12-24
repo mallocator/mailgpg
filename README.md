@@ -250,7 +250,7 @@ and covers only the text inside the block:
 pbpaste | gpg --verify
 ```
 
-**"No secret key found for <address>."** Deliberate — the key that signs must
+**"No usable secret key for <address>."** Deliberate — the key that signs must
 carry the From address as a user ID, rather than the extension silently signing
 with whatever key came first. The compose panel says "Signing unavailable" and why
 before you send. Add the address:
@@ -259,6 +259,9 @@ before you send. Add the address:
 gpg --edit-key <fingerprint>
 # adduid → enter name and address → save
 ```
+
+If a key for that address exists but is expired, revoked or without a usable
+signing subkey, the message usually says that instead.
 
 **"The public key for these recipients is not the one used before."** The key
 for that address changed since you last wrote to them. That is what key
