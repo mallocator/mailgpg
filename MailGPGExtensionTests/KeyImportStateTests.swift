@@ -81,6 +81,29 @@ final class KeyImportStateTests: XCTestCase {
         XCTAssertEqual(keyImport.candidate?.data, bytes)
     }
 
+    /// A file can take long to open: macOS asks for permission first, or it is on a slow network drive.
+    func testSlowFileLeavesThePanelUsable() async throws {
+        let canOpen = DispatchSemaphore(value: 0)
+        let keyImport = KeyImport(
+            previewKey: { _ in Self.preview },
+            importKey: { _, _ in Self.preview.key },
+            readFile: { _ in
+                XCTAssertFalse(Thread.isMainThread, "The panel would freeze until the file opens")
+                XCTAssertEqual(canOpen.wait(timeout: .now() + 2), .success, "The test never went on")
+                return Data("slow".utf8)
+            })
+        let url = try file(Data("x".utf8))
+        let reading = Task { await keyImport.read(url) }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(keyImport.isWorking, "The panel shows that it is busy")
+        await keyImport.readClipboard(pasteboard(["the key" as NSString]))
+        XCTAssertNil(keyImport.candidate, "One key at a time")
+        canOpen.signal()
+        await reading.value
+        XCTAssertEqual(keyImport.candidate?.data, Data("slow".utf8))
+        XCTAssertFalse(keyImport.isWorking)
+    }
+
     func testEmptyClipboardAndTwoFilesAreRefused() async throws {
         await keyImport.readClipboard(pasteboard([]))
         XCTAssertEqual(keyImport.failure?.title, "No key on the clipboard")

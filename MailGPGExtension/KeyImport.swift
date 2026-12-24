@@ -35,19 +35,23 @@ final class KeyImport: ObservableObject {
     var isPending: Bool { candidate != nil || failure != nil }
 
     /// Larger than any real key. Keeps a film picked by mistake out of memory.
-    private static let maxFileSize = 10_000_000
+    private nonisolated static let maxFileSize = 10_000_000
 
     typealias PreviewKey = @MainActor (Data) async throws -> KeyImportPreview
     typealias ImportKey = @MainActor (Data, String) async throws -> KeyInfo
+    typealias ReadFile = @Sendable (URL) throws -> Data
 
     private let previewKey: PreviewKey
     private let importKey: ImportKey
+    private let readFile: ReadFile
     private var openPanel: NSOpenPanel?
 
     init(previewKey: @escaping PreviewKey = { try await GPGService.shared.previewKey($0) },
-         importKey: @escaping ImportKey = { try await GPGService.shared.importKey($0, fingerprint: $1) }) {
+         importKey: @escaping ImportKey = { try await GPGService.shared.importKey($0, fingerprint: $1) },
+         readFile: @escaping ReadFile = { try Data(contentsOf: $0) }) {
         self.previewKey = previewKey
         self.importKey = importKey
+        self.readFile = readFile
     }
 
     // MARK: - Reading
@@ -67,6 +71,9 @@ final class KeyImport: ObservableObject {
             failure = Self.failure(for: GPGXPCError.make(.noKey), from: .clipboard)
             return
         }
+        guard !isWorking else { return }
+        isWorking = true
+        defer { isWorking = false }
         await check(Data(text.utf8), from: .clipboard)
     }
 
@@ -88,12 +95,13 @@ final class KeyImport: ObservableObject {
     }
 
     func read(_ file: URL) async {
+        guard !isWorking else { return }
+        isWorking = true
+        defer { isWorking = false }
         let isScoped = file.startAccessingSecurityScopedResource()
         defer { if isScoped { file.stopAccessingSecurityScopedResource() } }
         do {
-            let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-            guard size <= Self.maxFileSize else { throw GPGXPCError.make(.noKey) }
-            await check(try Data(contentsOf: file), from: .file)
+            await check(try await Self.contents(of: file, with: readFile), from: .file)
         } catch where GPGXPCError(nsError: error) == .noKey {
             failure = Self.failure(for: error, from: .file)
         } catch {
@@ -102,11 +110,17 @@ final class KeyImport: ObservableObject {
         }
     }
 
+    /// Off the main actor: opening a file can wait for macOS to ask for permission, or for a slow drive.
+    @concurrent
+    private nonisolated static func contents(of file: URL, with readFile: ReadFile) async throws -> Data {
+        let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        guard size <= maxFileSize else { throw GPGXPCError.make(.noKey) }
+        return try readFile(file)
+    }
+
+    /// `isWorking` is the caller's to set.
     private func check(_ data: Data, from source: Source) async {
-        guard !isWorking else { return }
-        isWorking = true
         failure = nil
-        defer { isWorking = false }
         do {
             candidate = Candidate(data: data, preview: try await previewKey(data))
         } catch {
