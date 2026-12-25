@@ -645,13 +645,21 @@ extension GPGServiceImpl {
     /// The decrypted text of an inline block. Many senders encrypt UTF-8
     /// whatever the headers say, so valid UTF-8 is read as that. Otherwise the
     /// armour's `Charset:` (RFC 9580 6.2.2.4), which describes the encrypted
-    /// text, wins over the charset of the part around it.
+    /// text, wins over the charset of the part around it. ISO-2022 text is 7-bit
+    /// and so always valid UTF-8 too: its escape character tells it apart.
     private func inlineText(_ plaintext: Data, armor: String, partContentType: String) -> String {
-        if let text = String(data: plaintext, encoding: .utf8) { return text }
         let armorHeaders = splitMessage(Data(armor.utf8)).headers
         let charsets = [foldedHeaderValue("charset", in: armorHeaders),
-                        headerParameters(in: partContentType)["charset"]]
-        for case let charset? in charsets {
+                        headerParameters(in: partContentType)["charset"]].compactMap { $0 }
+        if plaintext.contains(0x1B), plaintext.allSatisfy({ $0 < 0x80 }) {
+            // ISO-2022-JP or its alias csISO2022JP. Other charsets misread
+            // 7-bit text: UTF-16 as other characters, Shift_JIS "\" as "¥".
+            for charset in charsets where charset.contains("2022") {
+                if let text = IncomingMessage.strictlyDecode(plaintext, charset: charset) { return text }
+            }
+        }
+        if let text = String(data: plaintext, encoding: .utf8) { return text }
+        for charset in charsets {
             if let text = IncomingMessage.strictlyDecode(plaintext, charset: charset) { return text }
         }
         // No charset fits: most of the text is better than none.

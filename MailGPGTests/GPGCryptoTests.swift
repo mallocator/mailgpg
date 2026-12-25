@@ -909,6 +909,38 @@ final class GPGCryptoTests: XCTestCase {
         XCTAssertEqual(try decryptedInlineText([0x66, 0xFC, 0x72], partCharset: "x-unknown"), "f\u{FFFD}r")
     }
 
+    /// ISO-2022-JP is 7-bit, so it is always valid UTF-8 too: read as that, it
+    /// showed its codes.
+    func testDecryptInlinePGP_iso2022JPTextNamedByThePartOrTheArmor() throws {
+        let japanese = Array("\u{1B}$BF|K\\8l\u{1B}(B abc".utf8)
+        XCTAssertEqual(try decryptedInlineText(japanese, partCharset: "iso-2022-jp"), "日本語 abc")
+        XCTAssertEqual(try decryptedInlineText(japanese, partCharset: "\"ISO-2022-JP\""), "日本語 abc")
+        XCTAssertEqual(try decryptedInlineText(japanese, partCharset: "utf-8", armorCharset: "ISO-2022-JP"),
+                       "日本語 abc")
+        // A charset without escape sequences does not describe this text.
+        XCTAssertEqual(try decryptedInlineText(japanese, partCharset: "iso-2022-jp", armorCharset: "utf-8"),
+                       "日本語 abc")
+    }
+
+    func testDecryptInlinePGP_utf8TextLabelledISO2022JPStaysUTF8() throws {
+        for text in ["日本語 abc", "\u{1B}[1m日本語\u{1B}[0m", "abc"] {
+            XCTAssertEqual(try decryptedInlineText(Array(text.utf8), partCharset: "iso-2022-jp",
+                                                   armorCharset: "ISO-2022-JP"), text)
+        }
+    }
+
+    /// Terminal colours use the escape character too. UTF-16 would read the
+    /// text as other characters, Shift_JIS its backslash as a yen sign.
+    func testDecryptInlinePGP_escapeCharacterWithoutAFittingCharsetIsKept() throws {
+        let text = "\u{1B}[31mC:\\red"
+        for charset in ["utf-8", "us-ascii", "x-unknown", "utf-16", "shift_jis", "iso-2022-jp"] {
+            XCTAssertEqual(try decryptedInlineText(Array(text.utf8), partCharset: charset), text, charset)
+        }
+        // Cut off within a character.
+        let truncated = "\u{1B}$BF"
+        XCTAssertEqual(try decryptedInlineText(Array(truncated.utf8), partCharset: "iso-2022-jp"), truncated)
+    }
+
     /// gpg --decrypt exits 0 on a literal packet that was never encrypted.
     func testDecryptInlineStoredLiteral_isNotEncrypted() throws {
         let (stored, stderr, code) = try homedir.run(["--armor", "--store"], input: Data("not secret".utf8))
