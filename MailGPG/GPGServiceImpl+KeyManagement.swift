@@ -329,10 +329,15 @@ extension GPGServiceImpl {
             // --lsign-key asks which user IDs to sign once some already are, which
             // batch mode can't answer; --quick-lsign-key signs every unsigned one.
             let (_, stderr, code) = try gpg(["--batch", "--quick-lsign-key", fingerprint])
+            let key = try listKeys(["--list-keys", "--with-sig-check", fingerprint], secret: false).first
+            // gpg signs no expired key, yet exits 0.
+            if let key, !key.isRevoked, !key.isUsable() {
+                throw GPGXPCError.make(
+                    .gpgFailed, message: "this key has expired. Get the renewed key from its owner, then verify it.")
+            }
             // gpg can sign and still exit with an error, as in `listKeys`. Then only a signature
             // on every address counts; a key without addresses stays an error.
-            let isSigned = try code == 0
-                || listKeys(["--list-keys", "--with-sig-check", fingerprint], secret: false).first?.isVerified == true
+            let isSigned = code == 0 || key?.isVerified == true
             guard isSigned else {
                 throw GPGXPCError.make(.gpgFailed, message: "gpg lsign-key failed: \(stderr)")
             }

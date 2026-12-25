@@ -221,6 +221,20 @@ final class KeyringFailureTests: XCTestCase {
         XCTAssertNotNil(lsign(String(repeating: "0", count: 40)), "A key that is not here")
     }
 
+    /// gpg signs nothing on an expired key and still exits 0.
+    func testVerifyingAnExpiredKeyIsAnError() throws {
+        let (_, stderr, code) = try homedir.run(
+            ["--batch", "--faked-system-time", "20200101T000000!", "--pinentry-mode", "loopback", "--passphrase", "",
+             "--quick-gen-key", "Carol <carol@example.net>", "ed25519", "sign", "30d"])
+        XCTAssertEqual(code, 0, stderr)
+        let listing = String(gpgOutput: try homedir.run(["--with-colons", "--list-keys", "carol@example.net"]).0)
+        let carol = try XCTUnwrap(listing.components(separatedBy: "\n").first { $0.hasPrefix("fpr:") })
+            .components(separatedBy: ":")[9]
+
+        let message = try XCTUnwrap(lsign(carol)).localizedDescription
+        XCTAssertTrue(message.contains("has expired"), message)
+    }
+
     func testOwnKeysFoundDespiteAnError() throws {
         try breakSecondKeyring()
         XCTAssertEqual(service.ownKeyIDs(), [String(homedir.fingerprint.suffix(16))])
