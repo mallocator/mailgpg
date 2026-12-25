@@ -16,12 +16,17 @@ nonisolated enum IncomingMessage {
     /// Bare email address, stripped of any RFC 2822 display name and angle
     /// brackets, lowercased.
     /// e.g. "Marcel Haupt <marcel.haupt@proton.me>" → "marcel.haupt@proton.me"
+    ///
+    /// `value` is one address, so a comma belongs to its name even unquoted. A
+    /// quote or parenthesis that never closes does too: `5" disk <a@example.com>`.
     static func bareAddress(_ value: String) -> String {
-        if let lt = value.firstIndex(of: "<"), let gt = value.lastIndex(of: ">"), lt < gt {
-            return String(value[value.index(after: lt)..<gt])
-                .trimmingCharacters(in: .whitespaces).lowercased()
+        var value = value
+        var parsed = mailboxes(in: value, isList: false)
+        while let unclosed = parsed.unclosed {
+            value.removeAll { $0 == unclosed }
+            parsed = mailboxes(in: value, isList: false)
         }
-        return value.trimmingCharacters(in: .whitespaces).lowercased()
+        return parsed.addresses.first ?? ""
     }
 
     /// Bare address out of a raw `From:` header value, or "" unless it holds
@@ -29,18 +34,33 @@ nonisolated enum IncomingMessage {
     /// "\"Doe, Ravi\" <ravi@example.com>" all yield the address; a list of two
     /// mailboxes yields "".
     ///
-    /// Commas and angle brackets inside quoted strings and comments are not
-    /// syntax (RFC 5322 3.2.4, 3.2.2). Pass the raw value, not one run through
-    /// `decodeMIMEWords`: an encoded word can decode to a comma.
+    /// Pass the raw value, not one run through `decodeMIMEWords`: an encoded
+    /// word can decode to a comma.
     static func fromAddress(inHeaderValue value: String) -> String {
-        var mailboxes = [String](), current = "", angleAddr: String?
+        let addresses = mailboxes(in: value, isList: true).addresses
+        return addresses.count == 1 ? addresses[0] : ""
+    }
+
+    /// The lowercased address of each mailbox in `value`, and the quote or
+    /// parenthesis that opens in it without closing. Commas separate mailboxes
+    /// only in a list.
+    ///
+    /// Commas and angle brackets inside quoted strings and comments are not
+    /// syntax (RFC 5322 3.2.4, 3.2.2). Quoted text stays, as it can be part of
+    /// the address: `"a b"@example.com`.
+    private static func mailboxes(in value: String, isList: Bool) -> (addresses: [String], unclosed: Character?) {
+        var addresses = [String](), current = "", angleAddr: String?
         var inQuote = false, escaped = false, commentDepth = 0, inAngle = false
+        func append(_ char: Character) {
+            if inAngle { angleAddr?.append(char) } else { current.append(char) }
+        }
         func endMailbox() {
-            let mailbox = angleAddr ?? current
-            if !mailbox.trimmingCharacters(in: .whitespaces).isEmpty { mailboxes.append(mailbox) }
+            let address = (angleAddr ?? current).trimmingCharacters(in: .whitespaces).lowercased()
+            if !address.isEmpty { addresses.append(address) }
             current = ""; angleAddr = nil
         }
         for char in value {
+            if inQuote { append(char) }
             if escaped { escaped = false; continue }
             if inQuote || commentDepth > 0, char == "\\" { escaped = true; continue }
             if inQuote { if char == "\"" { inQuote = false }; continue }
@@ -49,17 +69,16 @@ nonisolated enum IncomingMessage {
                 continue
             }
             switch char {
-            case "\"": inQuote = true
+            case "\"": inQuote = true; append(char)
             case "(": commentDepth = 1
             case "<": inAngle = true; angleAddr = ""
             case ">": inAngle = false
-            case "," where !inAngle: endMailbox()
-            default:
-                if inAngle { angleAddr?.append(char) } else { current.append(char) }
+            case "," where isList && !inAngle: endMailbox()
+            default: append(char)
             }
         }
         endMailbox()
-        return mailboxes.count == 1 ? bareAddress(mailboxes[0]) : ""
+        return (addresses, inQuote ? "\"" : commentDepth > 0 ? "(" : nil)
     }
 
     /// Decode RFC 2047 encoded words (e.g. `=?UTF-8?Q?verschl=C3=BCsselter?=`) in a header value.

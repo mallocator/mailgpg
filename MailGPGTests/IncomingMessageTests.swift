@@ -21,6 +21,23 @@ final class IncomingMessageTests: XCTestCase {
         XCTAssertEqual(IncomingMessage.bareAddress("Ravi <Ravi@Example.COM>"), "ravi@example.com")
     }
 
+    /// Mail may hand over a display name without the quotes it needs (MGP-158).
+    func testBareAddressOfAnUnquotedName() {
+        for value in ["Doe, John <x@example.com>", #"5" disk <x@example.com>"#, "sad :( <x@example.com>",
+                      #""a<b" 5" :( <x@example.com>"#, "a<b <x@example.com>"] {
+            XCTAssertEqual(IncomingMessage.bareAddress(value), "x@example.com", value)
+        }
+    }
+
+    func testBareAddressKeepsAQuotedLocalPart() {
+        XCTAssertEqual(IncomingMessage.bareAddress(#""a \"b"@example.com"#), #""a \"b"@example.com"#)
+        XCTAssertEqual(IncomingMessage.bareAddress(#"X <"a b"@example.com>"#), #""a b"@example.com"#)
+    }
+
+    func testBareAddressIgnoresAComment() {
+        XCTAssertEqual(IncomingMessage.bareAddress("x@example.com (Eve <eve@example.com>)"), "x@example.com")
+    }
+
     /// A From with two mailboxes names no single sender (MGP-67).
     func testFromAddressOfAListIsEmpty() {
         XCTAssertEqual(IncomingMessage.fromAddress(inHeaderValue: "a@example.com, Bob <b@example.com>"), "")
