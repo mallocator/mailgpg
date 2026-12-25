@@ -101,7 +101,8 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
     }
 
     /// Returns the current keyserver list from shared UserDefaults.
-    /// The extension seeds the defaults on first launch, so this should never be empty.
+    /// The extension seeds the defaults on first launch; empty means the user
+    /// removed every server, and no keyserver is asked.
     func currentKeyservers() -> [String] {
         keyserversOverride ?? Self.defaults?.stringArray(forKey: "keyservers") ?? []
     }

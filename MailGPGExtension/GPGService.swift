@@ -45,13 +45,19 @@ actor GPGService {
 
     private let connection: GPGServiceConnection
 
-    /// Tests pass a connection to an in-process listener; everything else uses `shared`.
-    init(connection: GPGServiceConnection = GPGServiceConnection()) {
+    /// Tests pass a connection to an in-process listener and their own defaults
+    /// suite; everything else uses `shared`.
+    init(connection: GPGServiceConnection = GPGServiceConnection(),
+         defaultsSuite: String = "group.net.pyxzl.mailgpg") {
         self.connection = connection
+        let defaults = UserDefaults(suiteName: defaultsSuite)
+        self.defaults = defaults
+        correspondents = CorrespondentStore(defaults: defaults)
         // Seed default keyservers into the shared UserDefaults container so the
-        // host app can read them without duplicating the list.
-        if (Self.defaults?.stringArray(forKey: "keyservers") ?? []).isEmpty {
-            Self.defaults?.set(Self.defaultKeyservers, forKey: "keyservers")
+        // host app can read them without duplicating the list. An empty list is
+        // the user's choice to ask no keyserver.
+        if defaults?.stringArray(forKey: "keyservers") == nil {
+            defaults?.set(Self.defaultKeyservers, forKey: "keyservers")
         }
         // Permanently wire connection availability changes to HostAppReachability.
         // true  = connected, or interrupted and reconnecting → nil (re-checking, not confirmed yet)
@@ -280,11 +286,11 @@ actor GPGService {
 
     /// Whether outgoing mail carries an Autocrypt header. Off by default.
     nonisolated func getAutocryptEnabled() -> Bool {
-        Self.defaults?.bool(forKey: "autocryptEnabled") ?? false
+        defaults?.bool(forKey: "autocryptEnabled") ?? false
     }
 
     nonisolated func setAutocryptEnabled(_ enabled: Bool) {
-        Self.defaults?.set(enabled, forKey: "autocryptEnabled")
+        defaults?.set(enabled, forKey: "autocryptEnabled")
     }
 
     func listPublicKeys() async throws -> [KeyInfo] {
@@ -330,14 +336,14 @@ actor GPGService {
     // MARK: - Default signing key (UserDefaults, no XPC needed)
 
     /// UserDefaults is thread-safe; the SDK does not mark it Sendable.
-    nonisolated(unsafe) private static let defaults = UserDefaults(suiteName: "group.net.pyxzl.mailgpg")
+    nonisolated(unsafe) private let defaults: UserDefaults?
 
     func getDefaultSigningKey() -> String? {
-        Self.defaults?.string(forKey: "defaultSigningKeyFingerprint")
+        defaults?.string(forKey: "defaultSigningKeyFingerprint")
     }
 
     func setDefaultSigningKey(_ fingerprint: String?) {
-        Self.defaults?.set(fingerprint, forKey: "defaultSigningKeyFingerprint")
+        defaults?.set(fingerprint, forKey: "defaultSigningKeyFingerprint")
     }
 
     // MARK: - Keyservers (UserDefaults, no XPC needed)
@@ -355,30 +361,30 @@ actor GPGService {
 
     // MARK: - Pinned recipient keys and evidence of PGP use
 
-    private static let correspondents = CorrespondentStore(defaults: defaults)
+    private let correspondents: CorrespondentStore
 
     nonisolated func pinnedFingerprint(for email: String) -> String? {
-        Self.correspondents.pinnedFingerprint(for: email)
+        correspondents.pinnedFingerprint(for: email)
     }
 
     nonisolated func pin(fingerprint: String, for email: String) {
-        Self.correspondents.pin(fingerprint: fingerprint, for: email)
+        correspondents.pin(fingerprint: fingerprint, for: email)
     }
 
     nonisolated func recordEncryptedSend(to email: String) {
-        Self.correspondents.recordEncryptedSend(to: email)
+        correspondents.recordEncryptedSend(to: email)
     }
 
     nonisolated func recordPGPReceived(from email: String) {
-        Self.correspondents.recordPGPReceived(from: email)
+        correspondents.recordPGPReceived(from: email)
     }
 
     nonisolated func recordWKDKey(for email: String) {
-        Self.correspondents.recordWKDKey(for: email)
+        correspondents.recordWKDKey(for: email)
     }
 
     nonisolated func hasPGPEvidence(for email: String) -> Bool {
-        Self.correspondents.hasPGPEvidence(for: email)
+        correspondents.hasPGPEvidence(for: email)
     }
 
     // MARK: - Compose preferences
@@ -391,28 +397,28 @@ actor GPGService {
     /// choice rather than something that quietly happens to you — and when it
     /// misjudges, the symptom is an extension that appears broken.
     nonisolated func getKnownCorrespondentsOnly() -> Bool {
-        Self.defaults?.object(forKey: "knownCorrespondentsOnly") as? Bool ?? false
+        defaults?.object(forKey: "knownCorrespondentsOnly") as? Bool ?? false
     }
 
     nonisolated func setKnownCorrespondentsOnly(_ enabled: Bool) {
-        Self.defaults?.set(enabled, forKey: "knownCorrespondentsOnly")
+        defaults?.set(enabled, forKey: "knownCorrespondentsOnly")
     }
 
     /// Whether outgoing encrypted mail hides its Subject line. Off by default.
     nonisolated func getProtectSubject() -> Bool {
-        Self.defaults?.bool(forKey: "protectSubject") ?? false
+        defaults?.bool(forKey: "protectSubject") ?? false
     }
 
     nonisolated func setProtectSubject(_ enabled: Bool) {
-        Self.defaults?.set(enabled, forKey: "protectSubject")
+        defaults?.set(enabled, forKey: "protectSubject")
     }
 
     nonisolated func getKeyservers() -> [String] {
-        Self.defaults?.stringArray(forKey: "keyservers") ?? Self.defaultKeyservers
+        defaults?.stringArray(forKey: "keyservers") ?? Self.defaultKeyservers
     }
 
     nonisolated func setKeyservers(_ servers: [String]) {
-        Self.defaults?.set(servers, forKey: "keyservers")
+        defaults?.set(servers, forKey: "keyservers")
     }
 }
 

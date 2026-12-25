@@ -197,6 +197,10 @@ Writing to someone whose key has expired, or can no longer encrypt, also asks
 their mail domain and your keyservers, by address, whether they published a
 renewed one. A usable key is never looked up this way.
 
+To stop all keyserver requests, remove every server under **Keyservers** in the
+compose panel; the list stays empty until you add one or choose **Reset to
+Defaults**. The recipient's mail domain is still asked.
+
 ## Options
 
 All three live in the compose panel and are off, or conservative, by default.
