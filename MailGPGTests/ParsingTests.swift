@@ -412,6 +412,19 @@ final class ParsingTests: XCTestCase {
         }
     }
 
+    /// MGP-168: the signer is the key, named once, whichever of its parts signed.
+    func testParseVerifyStatus_signingSubkeyIsNamedByItsKey() {
+        let key = "AABBCCDD112233441122334411223344AABBCCDD"
+        let subkey = "1122334455667788112233445566778811223344"
+        let status = [subkey, key].map {
+            "[GNUPG:] GOODSIG \($0.suffix(16)) Alice <alice@example.com>\n"
+                + "[GNUPG:] VALIDSIG \($0) 2021-01-01 1609459200 0 4 0 1 8 00 \(key)"
+        }.joined(separator: "\n")
+        XCTAssertEqual(svc.parseVerifyStatus(status: status), .signed(signers: [
+            Signer(email: "alice@example.com", fingerprint: key, trustLevel: .unknown)
+        ]))
+    }
+
     func testParseVerifyStatus_goodSig_noEmail_fallsBackToName() {
         // GOODSIG with a plain name (no <email>) → name is used as email field
         let stdout = "[GNUPG:] GOODSIG AABBCCDD11223344 Just A Name"

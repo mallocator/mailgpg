@@ -958,6 +958,22 @@ final class GPGCryptoTests: XCTestCase {
 
     // MARK: - Verify (detached signature)
 
+    /// MGP-168: the test key's subkey signs, but the signer is named by the
+    /// key's own fingerprint and key ID, the ones Manage Keys lists.
+    private func assertListedKey(_ signer: Signer, signed message: Data) throws {
+        let (packets, stderr, _) = try homedir.run(["--batch", "--list-packets"], input: message)
+        let signedBySubkey = ":signature packet: algo 1, keyid \(try homedir.subkeyID())"
+        XCTAssertTrue(try XCTUnwrap(String(data: packets, encoding: .utf8)).contains(signedBySubkey), stderr)
+
+        var listed: Data?
+        svc.listPublicKeys { data, _ in listed = data }
+        let key = try XCTUnwrap(xpcDecode([KeyInfo].self, from: XCTUnwrap(listed)).first)
+        XCTAssertEqual(signer.fingerprint, key.fingerprint)
+        XCTAssertEqual(signer.keyID, key.keyID)
+        XCTAssertEqual(signer.trustLevel, .ultimate)
+        XCTAssertEqual(signer.emails, [homedir.email])
+    }
+
     func testVerifyGoodSignature() throws {
         let plainData = "Hello, MailGPG!".data(using: .utf8)!
         let fp = homedir.fingerprint
@@ -983,11 +999,8 @@ final class GPGCryptoTests: XCTestCase {
             XCTFail("Expected .signed, got \(s)"); return
         }
         XCTAssertEqual(signers.count, 1)
-        // GPG2 reports the SIGNING-SUBKEY fingerprint in VALIDSIG, not the primary key.
-        // Confirm the signer belongs to our test key via email, and that enrichFromKeyring
-        // could look it up (trustLevel != .unknown means the key was found in the homedir).
         XCTAssertEqual(signers[0].email, homedir.email)
-        XCTAssertFalse(signers[0].fingerprint.isEmpty)
+        try assertListedKey(signers[0], signed: sigData)
     }
 
     func testVerifySignerCarriesSecondaryAddress() throws {
@@ -1114,10 +1127,8 @@ final class GPGCryptoTests: XCTestCase {
             XCTFail("Expected .encrypted(signers:), got \(status)"); return
         }
         XCTAssertEqual(signers.count, 1, "Expected exactly one signer")
-        // GPG2 reports the signing-subkey fingerprint in VALIDSIG, not the primary key.
-        // Verify signer identity via email; fingerprint non-empty confirms it was parsed.
         XCTAssertEqual(signers[0].email, homedir.email)
-        XCTAssertFalse(signers[0].fingerprint.isEmpty)
+        try assertListedKey(signers[0], signed: try XCTUnwrap(encrypted))
     }
 
     /// MGP-90: the status cached for the Sent copy carries the trust a real
@@ -1158,6 +1169,7 @@ final class GPGCryptoTests: XCTestCase {
             }
             XCTAssertEqual(real.count, sign ? 1 : 0)
             XCTAssertEqual(ours.map(\.email), real.map(\.email))
+            XCTAssertEqual(ours.map(\.fingerprint), real.map(\.fingerprint))
             XCTAssertEqual(ours.map(\.trustLevel), real.map(\.trustLevel))
             XCTAssertEqual(ours.map(\.emails), real.map(\.emails))
             XCTAssertEqual(ours.map(\.addressValidity), real.map(\.addressValidity))

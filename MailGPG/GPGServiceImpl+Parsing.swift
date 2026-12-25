@@ -389,8 +389,8 @@ extension GPGServiceImpl {
         return signers.isEmpty ? .signatureInvalid(reason: "No valid signature found") : .signed(signers: signers)
     }
 
-    /// The signer of every good signature, in gpg's order, or the first
-    /// failure: one signature that can't be trusted decides for all.
+    /// The signer of every good signature, in gpg's order and once per key, or
+    /// the first failure: one signature that can't be trusted decides for all.
     /// Shared by the decrypt and verify parsers.
     private func signatures(in status: String) -> (signers: [Signer], failure: SecurityStatus?) {
         var signers: [Signer] = []
@@ -399,9 +399,10 @@ extension GPGServiceImpl {
         var pending: (email: String, keyID: String)?
         func add(fingerprint: String? = nil) {
             guard let signer = pending else { return }
-            signers.append(Signer(email: signer.email, fingerprint: fingerprint ?? signer.keyID,
-                                  trustLevel: .unknown))
             pending = nil
+            let fingerprint = fingerprint ?? signer.keyID
+            guard !signers.contains(where: { $0.fingerprint == fingerprint }) else { return }
+            signers.append(Signer(email: signer.email, fingerprint: fingerprint, trustLevel: .unknown))
         }
 
         for line in status.components(separatedBy: "\n") {
@@ -414,7 +415,9 @@ extension GPGServiceImpl {
                 let email = parseUID(uid).email
                 pending = (email.isEmpty ? uid : email, p[2])
             case "VALIDSIG" where p.count >= 3:
-                add(fingerprint: p[2])
+                // The first field names the subkey when one signed, the tenth
+                // the key it belongs to, the one the key list shows.
+                add(fingerprint: p.count > 11 ? p[11] : p[2])
             default:
                 if let failure = signatureFailure(line: line) { return ([], failure) }
             }
@@ -472,7 +475,7 @@ extension GPGServiceImpl {
         return nil
     }
 
-    /// Look up each signer's key in the local keyring by the VALIDSIG
+    /// Look up each signer's key in the local keyring by its
     /// fingerprint and fill in its trust level and every live address on it.
     /// A key that can't be found locally gets `.unknown` and no addresses.
     func enrichFromKeyring(_ status: SecurityStatus) -> SecurityStatus {
