@@ -11,7 +11,9 @@ GnuPG over XPC. README.md lists what the fork changes; SETUP.md the remaining fi
   over a fresh build log per push, against `.swiftlint-baseline`. Both baselines only shrink: lower them after a fix,
   never to let a finding in.
 - Full suite (CI): `xcodebuild test -project MailGPG.xcodeproj -scheme MailGPG -destination 'platform=macOS'
-  CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO`.
+  -derivedDataPath build/DerivedData CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO`.
+- Every `xcodebuild` call gets that `-derivedDataPath` (git ignores `build/`), also with `-only-testing`: without it
+  the output stays in ~/Library/Developer/Xcode/DerivedData after the worktree is gone.
 - Build and install on the owner's Mac: `./build.sh` (`--test` runs the tests first and installs only if they
   pass); it signs with his team and replaces /Applications/MailGPG.app: only when he asks.
 - Release: not set up for this fork (no signing secrets, no tap repository), so a tag publishes nothing; README.md
