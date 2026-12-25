@@ -51,10 +51,17 @@ struct KeyManagementView: View {
 
             Divider()
 
-            if selectedTab == 0 {
-                MyKeysTab(helper: helper)
-            } else {
-                PublicKeysTab(helper: helper)
+            Group {
+                if selectedTab == 0 {
+                    MyKeysTab(helper: helper)
+                } else {
+                    PublicKeysTab(helper: helper)
+                }
+            }
+            // An empty state is only as tall as its text: without this the tabs move to the middle with it.
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if selectedTab == 1 {
                 ImportKeyBar(keyImport: keyImport)
             }
         }

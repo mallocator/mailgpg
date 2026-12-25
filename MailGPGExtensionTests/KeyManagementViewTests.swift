@@ -130,6 +130,28 @@ final class KeyManagementViewTests: XCTestCase {
         }
     }
 
+    func testTabsStayInPlaceWithNothingToList() async throws {
+        publicKeys = [key("alice")]
+        try await openPublicKeys(showing: "alice@example.com")
+        let withKeys = try await gapAboveTabs()
+        try search("nobody")
+        _ = try await element("No Results")
+        let withoutHits = try await gapAboveTabs()
+        XCTAssertEqual(withoutHits, withKeys, accuracy: 1, "No Results")
+        _ = try await element("My Keys").press()
+        _ = try await element("No Secret Keys")
+        let withoutSecretKeys = try await gapAboveTabs()
+        XCTAssertEqual(withoutSecretKeys, withKeys, accuracy: 1, "No Secret Keys")
+    }
+
+    /// From the toolbar, whose height depends on the search field, to the tabs once the layout has settled.
+    private func gapAboveTabs() async throws -> CGFloat {
+        try await Task.sleep(for: .milliseconds(500))
+        let window = try XCTUnwrap(window)
+        let tabs = try await element("All Public Keys")
+        return window.convertToScreen(window.contentLayoutRect).maxY - tabs.frame.maxY
+    }
+
     private func openPublicKeys(showing address: String) async throws {
         open()
         let tab = try await element("All Public Keys")
@@ -172,6 +194,13 @@ private struct AccessibleElement {
             children = answer("accessibilityAttributeValue:", "AXChildren") as? [NSObject] ?? []
         }
         return [self] + children.flatMap { AccessibleElement(object: $0).withDescendants }
+    }
+
+    var frame: NSRect {
+        let selector = Selector(("accessibilityFrame"))
+        guard object.responds(to: selector) else { return .zero }
+        typealias Frame = @convention(c) (NSObject, Selector) -> NSRect
+        return unsafeBitCast(object.method(for: selector), to: Frame.self)(object, selector)
     }
 
     func press() -> Bool {
