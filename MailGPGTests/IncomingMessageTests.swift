@@ -87,6 +87,32 @@ final class IncomingMessageTests: XCTestCase {
         XCTAssertEqual(IncomingMessage.decodeMIMEWords("=?UTF-8?Q?B=FCro?="), "B\u{FFFD}ro")
     }
 
+    /// Some senders split a character across two words, though RFC 2047 5 forbids it.
+    func testDecodeMIMEWordsJoinsACharacterSplitAcrossWords() {
+        for value in ["=?UTF-8?B?w7zD?= =?UTF-8?B?vA==?=",
+                      "=?UTF-8?Q?=C3=BC=C3?= =?UTF-8?Q?=BC?=",
+                      "=?UTF-8?B?w7zD?=\r\n =?utf-8?Q?=BC?=",
+                      "=?UTF-8?Q?=C3=BC=C3?= =?UTF-8*de?B?vA==?="] {
+            XCTAssertEqual(IncomingMessage.decodeMIMEWords(value), "üü", value)
+        }
+        XCTAssertEqual(IncomingMessage.decodeMIMEWords("a =?UTF-8?Q?=F0=9F?= =?UTF-8?Q?=94?= =?UTF-8?Q?=92_x?= b"),
+                       "a 🔒 x b")
+    }
+
+    func testDecodeMIMEWordsDecodesEachCharsetInItsOwn() {
+        XCTAssertEqual(IncomingMessage.decodeMIMEWords("=?UTF-8?Q?=C3=BC?= =?ISO-8859-1?Q?=FC?= =?UTF-8?B?w7w=?="), "üüü")
+        XCTAssertEqual(IncomingMessage.decodeMIMEWords("=?UTF-8?Q?=C3?= =?ISO-8859-1?Q?=BC?="), "\u{FFFD}¼")
+    }
+
+    func testDecodeMIMEWordsDoesNotJoinWordsAroundOrdinaryText() {
+        XCTAssertEqual(IncomingMessage.decodeMIMEWords("=?UTF-8?Q?=C3?= - =?UTF-8?Q?=BC?="), "\u{FFFD} - \u{FFFD}")
+    }
+
+    /// One bad word must not cost its neighbours their charset.
+    func testDecodeMIMEWordsKeepsGoodWordsBesideABadOne() {
+        XCTAssertEqual(IncomingMessage.decodeMIMEWords("=?Shift_JIS?B?k/o=?= =?Shift_JIS?Q?=FF?="), "日\u{FFFD}")
+    }
+
     func testDecodeMIMEWordsLeavesPlainTextAlone() {
         XCTAssertEqual(IncomingMessage.decodeMIMEWords("Plain subject"), "Plain subject")
     }

@@ -88,36 +88,57 @@ nonisolated enum IncomingMessage {
         let value = value.replacingOccurrences(of: "(\(pattern))\\s+(?=\(pattern))", with: "$1",
                                                options: .regularExpression)
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return value }
-        var result = value
-        for match in regex.matches(in: value, range: NSRange(value.startIndex..., in: value)).reversed() {
+        var result = ""
+        var end = value.startIndex // of what is in `result` or `run`
+        var run = [Data](), runCharset = "" // adjacent words in one charset
+        func endRun() {
+            result += decode(words: run, charset: runCharset)
+            run = []
+        }
+        for match in regex.matches(in: value, range: NSRange(value.startIndex..., in: value)) {
             guard let fullRange    = Range(match.range,        in: value),
                   let charsetRange = Range(match.range(at: 1), in: value),
                   let encRange     = Range(match.range(at: 2), in: value),
-                  let textRange    = Range(match.range(at: 3), in: value) else { continue }
-            let charset  = String(value[charsetRange])
-            let encoding = String(value[encRange]).uppercased()
-            let text     = String(value[textRange])
-            var data: Data?
-            if encoding == "B" {
-                data = Data(base64Encoded: text, options: .ignoreUnknownCharacters)
-            } else { // Q-encoding: walk bytes, _ is space, =XX is hex byte
-                var bytes = [UInt8](); var i = text.startIndex
-                while i < text.endIndex {
-                    if text[i] == "=", let j = text.index(i, offsetBy: 3, limitedBy: text.endIndex),
-                       let byte = UInt8(String(text[text.index(after: i)..<j]), radix: 16) {
-                        bytes.append(byte); i = j
-                    } else {
-                        bytes.append(text[i] == "_" ? 0x20 : text[i].asciiValue ?? 0x3F)
-                        i = text.index(after: i)
-                    }
-                }
-                data = Data(bytes)
-            }
-            if let data, let wordRange = result.range(of: String(value[fullRange])) {
-                result.replaceSubrange(wordRange, with: decode(data, charset: charset))
+                  let textRange    = Range(match.range(at: 3), in: value),
+                  let data = encodedWordBytes(value[textRange], encoding: value[encRange]) else { continue }
+            // "utf-8*en" names a language too (RFC 2231 5).
+            let charset = value[charsetRange].prefix { $0 != "*" }.lowercased()
+            if fullRange.lowerBound != end || charset != runCharset { endRun() }
+            result += value[end..<fullRange.lowerBound]
+            run.append(data)
+            runCharset = charset
+            end = fullRange.upperBound
+        }
+        endRun()
+        return result + value[end...]
+    }
+
+    /// The bytes of an encoded word's text; nil when its base64 is broken.
+    private static func encodedWordBytes(_ text: Substring, encoding: Substring) -> Data? {
+        if encoding.uppercased() == "B" {
+            return Data(base64Encoded: String(text), options: .ignoreUnknownCharacters)
+        }
+        // Q-encoding: walk bytes, _ is space, =XX is hex byte
+        var bytes = [UInt8](); var i = text.startIndex
+        while i < text.endIndex {
+            if text[i] == "=", let j = text.index(i, offsetBy: 3, limitedBy: text.endIndex),
+               let byte = UInt8(String(text[text.index(after: i)..<j]), radix: 16) {
+                bytes.append(byte); i = j
+            } else {
+                bytes.append(text[i] == "_" ? 0x20 : text[i].asciiValue ?? 0x3F)
+                i = text.index(after: i)
             }
         }
-        return result
+        return Data(bytes)
+    }
+
+    /// Adjacent encoded words in one charset. Each is a text by itself (RFC
+    /// 2047 5), but some senders split a character across two: when one does
+    /// not fit its charset alone, their joined bytes may.
+    private static func decode(words: [Data], charset: String) -> String {
+        let texts = words.map { strictlyDecode($0, charset: charset) }
+        if texts.contains(nil), let text = strictlyDecode(Data(words.joined()), charset: charset) { return text }
+        return zip(texts, words).map { $0 ?? decode($1, charset: charset) }.joined()
     }
 
     /// Text in the charset its sender named; nil when that is unknown or does
