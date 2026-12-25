@@ -309,7 +309,8 @@ message inside a signature is decrypted; inline-PGP mail keeps its attachments
 that were encrypted and signed like its text, also under a non-ASCII name, and
 its text is read in the charset the sender named; mail from gpg4o and Exchange
 gateways, whose armour is base64-encoded, is decrypted, also PGP/MIME that
-Exchange turned into `multipart/mixed`; readable mail with an
+Exchange turned into `multipart/mixed`; so is mail whose HTML text is only the
+encrypted block, in any transfer encoding; readable mail with an
 encrypted attachment or a forwarded encrypted mail is shown as it is, with the
 attachment still encrypted, instead of only the decrypted attachment; an
 encrypted message that cannot be decrypted says why instead of showing the raw

@@ -56,6 +56,16 @@ nonisolated enum RawMessage {
     /// `inlineMessageMarker` in base64. Its 27 bytes encode to exactly these 36
     /// characters when the armour starts the part, and they fit on its first line.
     private static let base64MessageMarker = Data("LS0tLS1CRUdJTiBQR1AgTUVTU0FHRS0tLS0t".utf8)
+    /// Pieces of `inlineMessageMarker` as they stand in a part, unencoded and at
+    /// each of the three places base64 can start them. A line break of the
+    /// transfer encoding can split one piece, not both.
+    private static let markerPieces: [Data] = ["BEGIN PGP", "MESSAGE-----"].flatMap { piece in
+        [Data(piece.utf8)] + (0..<3).map { offset in
+            // Only the characters that the neighbouring bytes don't change.
+            let encoded = (Data(count: offset) + Data(piece.utf8)).base64EncodedData()
+            return Data(encoded[((offset * 8 + 5) / 6)..<((offset + piece.utf8.count) * 8 / 6)])
+        }
+    }
     /// The type of the version part of PGP/MIME, whose encrypted part can be
     /// base64 of binary OpenPGP data and hold neither marker.
     private static let versionPartType = "application/pgp-encrypted"
@@ -97,11 +107,18 @@ nonisolated enum RawMessage {
     static func inlineArmorSource(in message: Data) -> Data? {
         // The parts are only taken apart once a marker is in there.
         let hasMarker = message.range(of: inlineMessageMarker) != nil
-        guard hasMarker || message.range(of: base64MessageMarker) != nil
-                || message.range(of: Data(versionPartType.utf8)) != nil else { return nil }
+        guard hasMarker || message.range(of: Data(versionPartType.utf8)) != nil
+                || markerPieces.contains(where: { message.range(of: $0) != nil }) else { return nil }
         let parts = ownParts(of: message)
         let armored = parts.filter { $0.isArmored }
         if let part = armored.first(where: { $0.mediaType == "text/plain" }) ?? armored.first { return part.entity }
+        // HTML that only decoding shows to be a block, unless the plain text
+        // holds the block too, among other text.
+        if !parts.contains(where: { $0.mediaType == "text/plain"
+                && decodedBody(of: $0.entity).range(of: inlineMessageMarker) != nil }),
+           let html = parts.first(where: { $0.mediaType == "text/html" && loneArmor(in: $0.entity) != nil }) {
+            return html.entity
+        }
         guard parts.allSatisfy({ $0.isBlank }) else { return nil }
         return hasMarker || hasBase64ArmorText(message) ? message : nil
     }
@@ -185,18 +202,11 @@ nonisolated enum RawMessage {
     /// Whether a text part shows nothing, as clients add beside an attachment
     /// sent without a word.
     private static func isBlankText(_ entity: Data) -> Bool {
-        // A part without headers starts with the blank line; one without a
-        // blank line has no body.
-        let hasHeaders = entity.first != UInt8(ascii: "\n") && entity.first != UInt8(ascii: "\r")
-        var body = hasHeaders ? endOfHeaders(in: entity).map { Data(entity[$0.upperBound...]) } ?? Data() : entity
-        if headerValues("content-transfer-encoding", in: entity).first?.lowercased() == "base64" {
-            body = Data(base64Encoded: body, options: .ignoreUnknownCharacters) ?? body
-        }
         // Lenient: text in another charset is text too.
         // swiftlint:disable:next optional_data_string_conversion
-        return String(decoding: body, as: UTF8.self)
-            .replacingOccurrences(of: "<[^>]*>|&nbsp;", with: "", options: .regularExpression)
-            .allSatisfy(\.isWhitespace)
+        let body = String(decoding: decodedBody(of: entity), as: UTF8.self)
+        let isHTML = mediaType(of: contentType(of: entity) ?? "") == "text/html"
+        return (isHTML ? HTMLText.text(of: body) : body).allSatisfy(\.isWhitespace)
     }
 
     /// Whether a text/plain part within `nestingLimit` is base64-encoded armour,
@@ -229,19 +239,38 @@ nonisolated enum RawMessage {
     /// multipart/encrypted, or a single text part holding one armoured block
     /// and no other text. Mail that quotes a block, or has other parts, is not.
     static func holdsOnlyCiphertext(_ data: Data) -> Bool {
-        if isMIMEEncrypted(data) { return true }
-        guard let headersEnd = endOfHeaders(in: data),
-              mediaType(of: contentType(of: data) ?? "text/plain") == "text/plain" else { return false }
-        var body = Data(data[headersEnd.upperBound...])
-        if headerValues("content-transfer-encoding", in: data).first?.lowercased() == "base64" {
-            body = Data(base64Encoded: body, options: .ignoreUnknownCharacters) ?? Data()
-        }
+        isMIMEEncrypted(data) || loneArmor(in: data) != nil
+    }
+
+    /// The armoured block that is all the text of a text/plain or text/html
+    /// entity, its transfer encoding and HTML undone. Nil with other text.
+    static func loneArmor(in entity: Data) -> String? {
+        let mediaType = mediaType(of: contentType(of: entity) ?? "text/plain")
+        guard mediaType == "text/plain" || mediaType == "text/html" else { return nil }
         // Lenient: a stray byte in damaged armour is no reason to say less.
         // swiftlint:disable:next optional_data_string_conversion
-        let text = String(decoding: body, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        let end = "-----END PGP MESSAGE-----"
-        return text.hasPrefix("-----BEGIN PGP MESSAGE-----") && text.hasSuffix(end)
-            && text.components(separatedBy: end).count == 2
+        let body = String(decoding: decodedBody(of: entity), as: UTF8.self)
+        let text = (mediaType == "text/html" ? HTMLText.text(of: body) : body)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let begin = "-----BEGIN PGP MESSAGE-----", end = "-----END PGP MESSAGE-----"
+        guard text.hasPrefix(begin), text.hasSuffix(end), text.components(separatedBy: end).count == 2 else { return nil }
+        guard mediaType == "text/html" else { return text }
+        // HTML adds and drops blank lines, and the one after the armour headers
+        // matters (RFC 9580 §6.2). Only headers hold a colon.
+        let lines = text.dropFirst(begin.count).dropLast(end.count).split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let headers = lines.prefix { $0.contains(":") }
+        return ([begin] + headers + [""] + lines.dropFirst(headers.count) + [end]).joined(separator: "\n")
+    }
+
+    /// The body of a single part, its transfer encoding undone.
+    private static func decodedBody(of entity: Data) -> Data {
+        // A part without headers starts with the blank line; one without a
+        // blank line has no body.
+        if entity.first == UInt8(ascii: "\n") || entity.first == UInt8(ascii: "\r") { return entity }
+        guard let headersEnd = endOfHeaders(in: entity) else { return Data() }
+        return decodedTransferData(Data(entity[headersEnd.upperBound...]),
+                                   encoding: headerValues("content-transfer-encoding", in: entity).first)
     }
 
     /// `message` with its body replaced by `entity`, a MIME entity (headers,
@@ -554,5 +583,73 @@ nonisolated enum RawMessage {
         // No closing delimiter: the last part runs to the end.
         if let start = partStart, start < body.endIndex { parts.append(Data(body[start...])) }
         return parts
+    }
+}
+
+/// The text an HTML part shows, as far as finding an armoured block needs it.
+nonisolated private enum HTMLText {
+
+    /// Elements whose content is not shown as text.
+    private static let hiddenElements: Set = ["head", "style", "script", "title"]
+    /// Elements that start or end a line.
+    private static let lineElements: Set = ["br", "p", "div", "pre", "li", "tr", "blockquote"]
+    private static let entities = ["nbsp": " ", "amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'",
+                                   "plus": "+", "equals": "=", "sol": "/", "colon": ":", "hyphen": "-",
+                                   "Tab": "\t", "NewLine": "\n"]
+
+    /// One pass from start to end: a sender must not be able to make it slow.
+    static func text(of html: String) -> String {
+        var out = ""
+        var hasLineElement = false, isPreformatted = false
+        var rest = html[...]
+        while let open = rest.firstIndex(of: "<") {
+            out += rest[..<open]
+            rest = rest[open...]
+            if rest.hasPrefix("<!--") {
+                rest = rest.range(of: "-->").map { rest[$0.upperBound...] } ?? ""
+                continue
+            }
+            guard let close = rest.firstIndex(of: ">") else { return "" }
+            let tag = rest[rest.index(after: open)..<close]
+            let name = tag.drop { $0 == "/" }.prefix { $0.isLetter || $0.isNumber }.lowercased()
+            rest = rest[rest.index(after: close)...]
+            if hiddenElements.contains(name), tag.first != "/" {
+                rest = rest.range(of: "</" + name, options: .caseInsensitive).map { rest[$0.lowerBound...] } ?? ""
+            } else if lineElements.contains(name) {
+                // Not a line break yet, to tell it from those in the source.
+                out += "\u{2028}"
+                hasLineElement = hasLineElement || name != "pre"
+                isPreformatted = isPreformatted || name == "pre"
+            }
+        }
+        out += rest
+        // Outside <pre>, a line break in the source is a space.
+        if hasLineElement, !isPreformatted {
+            out = String(out.map { $0 == "\n" || $0 == "\r\n" ? " " : $0 })
+        }
+        return decodingEntities(in: out).replacingOccurrences(of: "\u{A0}", with: " ")
+    }
+
+    private static func decodingEntities(in text: String) -> String {
+        var pieces = text.split(separator: "&", omittingEmptySubsequences: false)[...]
+        var out = String(pieces.removeFirst())
+        for piece in pieces {
+            let name = piece.prefix { $0.isLetter || $0.isNumber || $0 == "#" }
+            if let character = character(named: name) {
+                let rest = piece.dropFirst(name.count)
+                out += character + (rest.first == ";" ? rest.dropFirst() : rest)
+            } else {
+                out += "&" + piece
+            }
+        }
+        return out
+    }
+
+    private static func character(named name: Substring) -> String? {
+        guard name.first == "#" else { return entities[String(name)] }
+        let digits = name.dropFirst()
+        let isHex = digits.first == "x" || digits.first == "X"
+        return UInt32(isHex ? digits.dropFirst() : digits, radix: isHex ? 16 : 10)
+            .flatMap(UnicodeScalar.init).map { String($0) }
     }
 }

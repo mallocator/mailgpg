@@ -256,6 +256,14 @@ final class IncomingMessageTests: XCTestCase {
         XCTAssertTrue(only(Data("\(header)Content-Transfer-Encoding: base64\r\n\r\n"
             .utf8) + Data(Self.armor.utf8).base64EncodedData()))
 
+        let html = header + "Content-Type: text/html\r\n"
+        let block = "<div>" + Self.armor.replacingOccurrences(of: "\r\n", with: "<br>\r\n") + "</div>"
+        XCTAssertTrue(only(Data("\(html)\r\n\(block)".utf8)))
+        XCTAssertTrue(only(Data("\(html)Content-Transfer-Encoding: base64\r\n\r\n".utf8)
+            + Data(block.utf8).base64EncodedData()))
+        XCTAssertFalse(only(Data("\(html)\r\n<p>See below:</p>\(block)".utf8)))
+        XCTAssertFalse(only(Data("\(html)\r\n\(block)<p>Regards</p>".utf8)))
+
         XCTAssertFalse(only(Data("\(header)\r\nSee below:\r\n\(Self.armor)\r\n".utf8)))
         XCTAssertFalse(only(Data("\(header)\r\n\(Self.armor)\r\nRegards\r\n".utf8)))
         XCTAssertFalse(only(Data("\(header)\r\n\(Self.armor)\r\nand\r\n\(Self.armor)\r\n".utf8)))

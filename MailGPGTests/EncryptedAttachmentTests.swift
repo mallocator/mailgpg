@@ -56,6 +56,16 @@ final class EncryptedAttachmentTests: XCTestCase {
 
     // MARK: - Decrypted
 
+    /// The message is detected as encrypted, and gpg decrypts it to "Secret body".
+    private func assertDecrypts(_ message: Data, with homedir: TempGPGHomedir, _ name: String, line: UInt = #line) {
+        XCTAssertTrue(RawMessage.pgpContent(of: message).isEncrypted, name, line: line)
+        var result: (Data?, Data?, Error?)
+        GPGServiceImpl(gnupgHome: homedir.path).decrypt(data: message) { result = ($0, $1, $2) }
+        XCTAssertNil(result.2, name, line: line)
+        let shown = result.0.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        XCTAssertTrue(shown.contains("Secret body"), "\(name): \(shown)", line: line)
+    }
+
     func testEncryptedMail_isDecrypted() throws {
         let homedir = try TempGPGHomedir()
         func encrypt(_ text: String) throws -> String {
@@ -83,13 +93,108 @@ final class EncryptedAttachmentTests: XCTestCase {
                 "Content-Type: text/html\n\n<div>&nbsp;<br></div>\n", Self.attachment(armor))
         ]
         for (name, message) in messages {
-            XCTAssertTrue(RawMessage.pgpContent(of: message).isEncrypted, name)
-            var result: (Data?, Data?, Error?)
-            GPGServiceImpl(gnupgHome: homedir.path).decrypt(data: message) { result = ($0, $1, $2) }
-            XCTAssertNil(result.2, name)
-            let shown = result.0.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-            XCTAssertTrue(shown.contains("Secret body"), "\(name): \(shown)")
+            assertDecrypts(message, with: homedir, name)
         }
+    }
+
+    // MARK: - HTML-only mail
+
+    private static func htmlPart(_ html: String, encoding: String = "7bit") -> String {
+        var body = html
+        if encoding == "base64" {
+            body = Data(html.utf8).base64EncodedString(options: [.lineLength76Characters, .endLineWithLineFeed])
+        } else if encoding == "quoted-printable" {
+            // Every line wrapped at 40 characters, so breaks fall into the markers too.
+            body = html.replacingOccurrences(of: "=", with: "=3D").components(separatedBy: "\n").map { line in
+                var line = line[...], wrapped = ""
+                while line.count > 40 {
+                    var cut = line.prefix(40)
+                    // Not inside "=3D".
+                    while cut.suffix(2).contains("=") { cut = cut.dropLast() }
+                    wrapped += cut + "=\n"
+                    line = line.dropFirst(cut.count)
+                }
+                return wrapped + line
+            }.joined(separator: "\n")
+        }
+        return "Content-Type: text/html; charset=utf-8\nContent-Transfer-Encoding: \(encoding)\n\n\(body)\n"
+    }
+
+    /// Only 7bit `<pre>` was decrypted (MGP-171).
+    func testHTMLOnlyMail_isDecryptedInEveryEncoding() throws {
+        let homedir = try TempGPGHomedir()
+        let (output, stderr, code) = try homedir.run(
+            ["--armor", "--comment", "Made with a tool", "--trust-model", "always", "--encrypt",
+             "--recipient", homedir.fingerprint], input: Data("Secret body".utf8))
+        XCTAssertEqual(code, 0, "gpg encrypt failed: \(stderr)")
+        let armor = try XCTUnwrap(String(data: output, encoding: .utf8)).trimmingCharacters(in: .newlines)
+        let lines = armor.components(separatedBy: "\n")
+        let entities = armor.replacingOccurrences(of: "+", with: "&#43;").replacingOccurrences(of: "/", with: "&#x2F;")
+            .replacingOccurrences(of: "=", with: "&#61;")
+        let page = { (body: String) in "<html><head><style>p > a { color: red }</style></head><!-- a > b -->\n<body>\(body)</body></html>" }
+        let forms = [
+            "<pre>": page("<pre>\n\(armor)</pre>"),
+            "<br>": page(lines.joined(separator: "<br>")),
+            "<br> and line breaks": page(lines.joined(separator: "<br>\n")),
+            "<br />, wrapped source": page(armor.replacingOccurrences(of: "with a", with: "with\na")
+                .replacingOccurrences(of: "\n", with: "<br />\r\n").replacingOccurrences(of: "with<br />\r\na", with: "with\r\na")),
+            "<div>": page(lines.map { "<div>\($0.isEmpty ? "&nbsp;" : $0)</div>" }.joined()),
+            "entities": page(entities.replacingOccurrences(of: "\n\n", with: "\n&nbsp;\n")
+                .replacingOccurrences(of: "\n", with: "<br>")),
+            "no tags": armor
+        ]
+        for (form, html) in forms {
+            for encoding in ["7bit", "quoted-printable", "base64"] {
+                let part = Self.htmlPart(html, encoding: encoding)
+                for (place, message) in ["alone": Data(("From: a@example.com\n" + part).utf8), "in multipart": Self.mixed(part)] {
+                    let name = "\(form), \(encoding), \(place)"
+                    assertDecrypts(message, with: homedir, name)
+                }
+            }
+        }
+    }
+
+    /// Decoding finds the marker wherever it starts in the base64 text and
+    /// wherever the line ends.
+    func testBase64HTML_isEncryptedAtEveryOffset() {
+        for length in 0..<80 {
+            let html = "<p class=\"\(String(repeating: "x", count: length))\"></p><pre>\(Self.armor)</pre>"
+            XCTAssertTrue(RawMessage.pgpContent(of: Self.mixed(Self.htmlPart(html, encoding: "base64"))).isEncrypted,
+                          "\(length)")
+        }
+    }
+
+    func testHTMLQuotingABlock_staysAsItIs() {
+        let block = "<pre>\(Self.armor)</pre>"
+        let plain = "Content-Type: text/plain\nContent-Transfer-Encoding: base64\n\n"
+            + Data("How do I read this?\n\(Self.armor)".utf8).base64EncodedString()
+        let messages = [
+            "text before": Self.mixed(Self.htmlPart("<p>How do I read this?</p>" + block, encoding: "base64")),
+            "text after": Self.mixed(Self.htmlPart(block + "<p>How do I read this?</p>", encoding: "base64")),
+            "two blocks": Self.mixed(Self.htmlPart(block + block, encoding: "base64")),
+            "plain text holds the block": Self.mixed(plain, Self.htmlPart(block, encoding: "base64"))
+        ]
+        for (name, message) in messages {
+            XCTAssertFalse(RawMessage.pgpContent(of: message).isEncrypted, name)
+        }
+    }
+
+    /// Mail waits for the detection: unclosed tags took it minutes.
+    func testHTMLWithUnclosedTags_isReadInOnePass() {
+        for tag in ["<", "<!--"] {
+            let html = "BEGIN PGP " + String(repeating: tag, count: 300_000)
+            let start = ContinuousClock.now
+            XCTAssertFalse(RawMessage.pgpContent(of: Self.mixed(Self.htmlPart(html))).isEncrypted, tag)
+            XCTAssertLessThan(ContinuousClock.now - start, .seconds(5), tag)
+        }
+    }
+
+    func testBlockInPlainText_winsOverTheHTML() {
+        let other = Self.armor.replacingOccurrences(of: "hEwD", with: "AAAA")
+        let message = Self.mixed(Self.htmlPart("<pre>\(other)</pre>", encoding: "base64"),
+                                 "Content-Type: text/plain\n\n" + Self.armor)
+        let payload = String(data: GPGServiceImpl().extractPGPPayload(from: message), encoding: .utf8)
+        XCTAssertEqual(payload, Self.armor.trimmingCharacters(in: .newlines))
     }
 
     // MARK: - Encrypted part in base64
@@ -144,12 +249,7 @@ final class EncryptedAttachmentTests: XCTestCase {
                 "mailing list footer": Self.mixed(nested, Self.ownText)
             ]
             for (name, message) in messages {
-                XCTAssertTrue(RawMessage.pgpContent(of: message).isEncrypted, "\(form), \(name)")
-                var result: (Data?, Data?, Error?)
-                GPGServiceImpl(gnupgHome: homedir.path).decrypt(data: message) { result = ($0, $1, $2) }
-                XCTAssertNil(result.2, "\(form), \(name)")
-                let shown = result.0.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-                XCTAssertTrue(shown.contains("Secret body"), "\(form), \(name): \(shown)")
+                assertDecrypts(message, with: homedir, "\(form), \(name)")
             }
         }
     }

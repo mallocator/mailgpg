@@ -569,7 +569,12 @@ extension GPGServiceImpl {
             return RawMessage.decodedTransferData(body, encoding: foldedHeaderValue("content-transfer-encoding", in: partHeaders))
         }
 
-        // Fallback: raw search, e.g. for a block in an HTML part
+        // An HTML part that shows nothing but the block, in any encoding.
+        if let armor = RawMessage.loneArmor(in: armorSource) {
+            return Data(armor.utf8)
+        }
+
+        // Fallback: raw search, e.g. for a block in an HTML part with other text
         // Lenient, as above.
         // swiftlint:disable:next optional_data_string_conversion
         let source = String(decoding: armorSource, as: UTF8.self)

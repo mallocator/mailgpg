@@ -285,6 +285,15 @@ final class HandlerIsolationTests: XCTestCase {
 
         XCTAssertNil(MessageSecurityHandler.undecrypted(
             Data("Subject: Hi\r\n\r\nLook at this:\r\n\(armor)".utf8), reason: "No key."))
+
+        // HTML-only mail showed the raw block without a reason (MGP-171).
+        let html = "Subject: Hi\r\nContent-Type: text/html\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+        let mail = { (text: String) in Data(html.utf8) + Data("\(text)<pre>\(armor)</pre>".utf8).base64EncodedData() }
+        let reason = MessageSecurityHandler.undecrypted(mail(""), reason: "No key.")?.rawData
+            .flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        XCTAssertTrue(reason.contains("No key."), reason)
+        XCTAssertFalse(reason.contains("text/html"), reason)
+        XCTAssertNil(MessageSecurityHandler.undecrypted(mail("<p>Look at this:</p>"), reason: "No key."))
     }
 
     /// The header is built when the window opens; the setting at send time
