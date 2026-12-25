@@ -10,8 +10,7 @@ struct KeyDetailView: View {
 
     @Environment(\.dismiss) private var dismiss
 
-    @State private var selectedTrust: TrustLevel
-    @State private var isSavingTrust = false
+    @StateObject private var ownerTrust: OwnerTrust
     @State private var isLsigning = false
     @State private var isVerified: Bool
     @State private var isDeleting = false
@@ -21,7 +20,7 @@ struct KeyDetailView: View {
     init(key: KeyInfo, onDeleted: @escaping () async -> Void) {
         self.key = key
         self.onDeleted = onDeleted
-        _selectedTrust = State(initialValue: key.trustLevel)
+        _ownerTrust = StateObject(wrappedValue: OwnerTrust(key: key))
         _isVerified = State(initialValue: key.isVerified)
     }
 
@@ -99,15 +98,12 @@ struct KeyDetailView: View {
             }
 
             Section("Owner Trust") {
-                Picker("Owner Trust", selection: $selectedTrust) {
+                Picker("Owner Trust", selection: Binding(get: { ownerTrust.shown }, set: saveTrust)) {
                     ForEach(TrustLevel.allCases, id: \.self) { level in
                         Text(level.displayName).tag(level)
                     }
                 }
-                .onChange(of: selectedTrust) { _, newValue in
-                    saveTrust(newValue)
-                }
-                if isSavingTrust {
+                if ownerTrust.isSaving {
                     HStack {
                         ProgressView()
                             .controlSize(.small)
@@ -183,15 +179,14 @@ struct KeyDetailView: View {
     }
 
     private func saveTrust(_ level: TrustLevel) {
-        isSavingTrust = true
+        ownerTrust.shown = level
         errorMessage = nil
         Task {
             do {
-                try await GPGService.shared.setTrust(fingerprint: key.fingerprint, level: level)
+                try await ownerTrust.save()
             } catch {
                 errorMessage = "Failed to set trust: \(error.localizedDescription)"
             }
-            isSavingTrust = false
         }
     }
 
