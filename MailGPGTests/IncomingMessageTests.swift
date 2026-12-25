@@ -297,6 +297,57 @@ final class IncomingMessageTests: XCTestCase {
             + "--m\r\n\r\n\(Self.armor)\r\n--m\r\nContent-Type: image/png\r\n\r\nx\r\n--m--\r\n").utf8)))
     }
 
+    func testHoldsOnlyCiphertext_multipart() {
+        let multipart = { (type: String, parts: [String]) in
+            "Content-Type: multipart/\(type); boundary=\"\(type)\"\r\n\r\n"
+                + parts.map { "--\(type)\r\n\($0)\r\n" }.joined() + "--\(type)--\r\n"
+        }
+        let only = { (type: String, parts: [String]) in
+            RawMessage.holdsOnlyCiphertext(Data(("From: a@example.com\r\n" + multipart(type, parts)).utf8))
+        }
+        let version = "Content-Type: application/pgp-encrypted\r\n\r\nVersion: 1"
+        let file = "Content-Type: application/octet-stream; name=\"encrypted.asc\"\r\n\r\n\(Self.armor)"
+        let text = "Content-Type: text/plain\r\n\r\n", html = "Content-Type: text/html\r\n\r\n"
+        let block = text + Self.armor, htmlBlock = html + "<pre>\(Self.armor)</pre>"
+        let blankHTML = html + "<div>&nbsp;<br></div>"
+        let image = "Content-Type: image/png\r\n\r\nx"
+        let forwarded = "Content-Type: message/rfc822\r\n\r\nSubject: Fwd\r\n\r\n\(Self.armor)"
+
+        XCTAssertTrue(only("mixed", [version, file]))
+        XCTAssertTrue(only("mixed", [text, version, file, blankHTML]))
+        XCTAssertTrue(only("mixed", [multipart("alternative", [text, blankHTML]), version, file]))
+        XCTAssertTrue(only("mixed", [multipart("encrypted", [version, file]), text]))
+        XCTAssertTrue(only("alternative", [block, htmlBlock]))
+        XCTAssertTrue(only("mixed", [multipart("alternative", [block, htmlBlock]), text]))
+
+        for other in [text + "Regards", html + "<p>Regards</p>", html + "I <3 you", image, file, block, forwarded,
+                      "Content-Type: text/plain; name=\"empty.txt\"\r\n\r\n"] {
+            XCTAssertFalse(only("mixed", [version, file, other]), other)
+            XCTAssertFalse(only("mixed", [other, version, file]), other)
+            XCTAssertFalse(only("mixed", [multipart("encrypted", [version, file]), other]), other)
+            XCTAssertFalse(only("mixed", [multipart("alternative", [block, htmlBlock]), other]), other)
+        }
+        XCTAssertFalse(only("mixed", [version, text + "See below:\r\n" + Self.armor]))
+        XCTAssertFalse(only("mixed", [version, forwarded]))
+        XCTAssertFalse(only("alternative", [block, html + "<p>See below:</p><pre>\(Self.armor)</pre>"]))
+        XCTAssertFalse(only("alternative", [text + "Hello", htmlBlock]))
+        XCTAssertFalse(only("mixed", [text, file]), "an encrypted attachment without the version part")
+        XCTAssertFalse(only("mixed", [forwarded]))
+        XCTAssertFalse(only("mixed", [text, blankHTML]))
+        XCTAssertFalse(only("mixed", []))
+    }
+
+    /// A crafted message must not overflow the stack; past the limit it is left as it is.
+    func testHoldsOnlyCiphertext_stopsAtTheNestingLimit() {
+        let nested = { (levels: Int) in
+            Data((0..<levels).reversed().reduce("Content-Type: text/plain\r\n\r\n\(Self.armor)") {
+                "Content-Type: multipart/mixed; boundary=\"b\($1)\"\r\n\r\n--b\($1)\r\n\($0)\r\n--b\($1)--\r\n"
+            }.utf8)
+        }
+        XCTAssertTrue(RawMessage.holdsOnlyCiphertext(nested(RawMessage.nestingLimit - 1)))
+        XCTAssertFalse(RawMessage.holdsOnlyCiphertext(nested(RawMessage.nestingLimit + 200)))
+    }
+
     func testDecryptionFailureReason_namesTheHelperOnlyWhenXPCFailed() {
         let interrupted = NSError(domain: NSCocoaErrorDomain, code: NSXPCConnectionInterrupted)
         XCTAssertEqual(IncomingMessage.failureReason(interrupted), GPGXPCError.hostAppNotRunningMessage)

@@ -460,9 +460,10 @@ opening the message again tries again. Mail asks for a message about twice per
 opening, so a prompt you cancel comes up a second time.
 
 Mail gets the explanation, never the original ciphertext: the original author
-noted that returning that made Mail's indexer loop and crash. A message with
-readable text or attachments beside the block is left as it is, so the reason
-hides nothing.
+noted that returning that made Mail's indexer loop and crash. PGP/MIME that
+Exchange turned into `multipart/mixed`, and mail with the block as both text and
+HTML, get the reason too. A message with readable text or another attachment
+beside the block is left as it is, so the reason hides nothing.
 
 **Mail's line endings** (`RawMessage.replacingBody`): Mail passes a message as
 it stores it, with LF, and shows a decoded one with CRLF as empty. A message

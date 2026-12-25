@@ -432,6 +432,34 @@ final class HandlerIsolationTests: XCTestCase {
         XCTAssertNil(MessageSecurityHandler.undecrypted(mail("<p>Look at this:</p>"), reason: "No key."))
     }
 
+    /// Mail that is encrypted but not in the form of RFC 3156 showed its raw
+    /// parts without a reason (MGP-177).
+    func testUndecryptedMultipartGivesMailTheReason() throws {
+        let armor = "-----BEGIN PGP MESSAGE-----\r\n\r\nhQEMA1234\r\n-----END PGP MESSAGE-----\r\n"
+        let mail = { (type: String, parts: [String]) in
+            Data(("Subject: Hi\r\nContent-Type: multipart/\(type); boundary=\"b\"\r\n\r\n"
+                + parts.map { "--b\r\n\($0)\r\n" }.joined() + "--b--\r\n").utf8)
+        }
+        let exchange = ["Content-Type: application/pgp-encrypted\r\n\r\nVersion: 1",
+                        "Content-Type: application/octet-stream; name=\"encrypted.asc\"\r\n\r\n\(armor)"]
+        let empty = "Content-Type: text/plain\r\n\r\n"
+        let messages = [
+            "Exchange": mail("mixed", exchange),
+            "Exchange, empty text": mail("mixed", [empty] + exchange),
+            "text and HTML": mail("alternative", ["Content-Type: text/plain\r\n\r\n\(armor)",
+                                                  "Content-Type: text/html\r\n\r\n<pre>\(armor)</pre>"])
+        ]
+        for (name, message) in messages {
+            XCTAssertTrue(RawMessage.pgpContent(of: message).isEncrypted, name)
+            let decoded = try XCTUnwrap(MessageSecurityHandler.undecrypted(message, reason: "No key."), name)
+            let shown = try XCTUnwrap(decoded.rawData.flatMap { String(data: $0, encoding: .utf8) }, name)
+            XCTAssertTrue(shown.contains("No key."), shown)
+            XCTAssertFalse(shown.contains("PGP MESSAGE") || shown.contains("multipart/"), shown)
+        }
+        XCTAssertNil(MessageSecurityHandler.undecrypted(
+            mail("mixed", exchange + ["Content-Type: text/plain\r\n\r\nList footer"]), reason: "No key."))
+    }
+
     /// The header is built when the window opens; the setting at send time
     /// decides whether it goes out (MGP-106).
     func testAutocryptHeaderIsLeftOutOnceTurnedOff() throws {

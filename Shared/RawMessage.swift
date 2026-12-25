@@ -224,10 +224,50 @@ nonisolated enum RawMessage {
     }
 
     /// Whether nothing in the message can be read without decrypting it: it is
-    /// multipart/encrypted, or a single text part holding one armoured block
-    /// and no other text. Mail that quotes a block, or has other parts, is not.
+    /// multipart/encrypted, or holds one encrypted part, as PGP/MIME or as text
+    /// that is only the armoured block, and otherwise only blank text. Mail that
+    /// quotes a block, or has anything else in it, is not.
     static func holdsOnlyCiphertext(_ data: Data) -> Bool {
-        isMIMEEncrypted(data) || loneArmor(in: data) != nil
+        isMIMEEncrypted(data) || isOnlyCiphertext(data)
+    }
+
+    private static func isOnlyCiphertext(_ entity: Data, depth: Int = 0) -> Bool {
+        guard depth < nestingLimit else { return false }
+        guard var parts = parts(of: entity) else {
+            // A block in a file of its own is an attachment, not the message.
+            let isFile = depth > 0 && isAttachment(entity, contentType: contentType(of: entity) ?? "")
+            return !isFile && loneArmor(in: entity) != nil
+        }
+        parts.removeAll { isBlank($0, depth: depth + 1) }
+        // PGP/MIME, whatever the multipart's own type says.
+        if parts.count == 2, isVersionPart(parts[0]) {
+            let mediaType = mediaType(of: contentType(of: parts[1]) ?? "text/plain")
+            let isReadable = ["text/", "message/", "multipart/"].contains(where: mediaType.hasPrefix)
+            return isReadable ? loneArmor(in: parts[1]) != nil : holdsCiphertext(parts[1])
+        }
+        // The parts of multipart/alternative are one text in several forms.
+        let isAlternative = mediaType(of: contentType(of: entity) ?? "") == "multipart/alternative"
+        return (parts.count == 1 || isAlternative && !parts.isEmpty)
+            && parts.allSatisfy { isOnlyCiphertext($0, depth: depth + 1) }
+    }
+
+    /// Whether an entity is blank text, or a multipart of nothing else.
+    private static func isBlank(_ entity: Data, depth: Int) -> Bool {
+        guard depth < nestingLimit else { return false }
+        if let parts = parts(of: entity) {
+            return !parts.isEmpty && parts.allSatisfy { isBlank($0, depth: depth + 1) }
+        }
+        let contentType = contentType(of: entity) ?? "text/plain"
+        return mediaType(of: contentType).hasPrefix("text/") && !isAttachment(entity, contentType: contentType)
+            && isBlankText(entity)
+    }
+
+    /// The parts of a multipart entity, nil for any other.
+    private static func parts(of entity: Data) -> [Data]? {
+        guard let contentType = contentType(of: entity), mediaType(of: contentType).hasPrefix("multipart/"),
+              let boundary = parameter("boundary", in: contentType), !boundary.isEmpty,
+              let headersEnd = endOfHeaders(in: entity) else { return nil }
+        return bodyParts(of: entity[headersEnd.upperBound...], boundary: boundary)
     }
 
     /// The armoured block that is all the text of a text/plain or text/html
@@ -597,7 +637,8 @@ nonisolated private enum HTMLText {
                 rest = rest.range(of: "-->").map { rest[$0.upperBound...] } ?? ""
                 continue
             }
-            guard let close = rest.firstIndex(of: ">") else { return "" }
+            // Not a tag: "I <3 you" is text.
+            guard let close = rest.firstIndex(of: ">") else { break }
             let tag = rest[rest.index(after: open)..<close]
             let name = tag.drop { $0 == "/" }.prefix { $0.isLetter || $0.isNumber }.lowercased()
             rest = rest[rest.index(after: close)...]
