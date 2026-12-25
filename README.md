@@ -304,7 +304,8 @@ encrypted message (as mutt and KMail send it) is verified, and an encrypted
 message inside a signature is decrypted; inline-PGP mail keeps its attachments
 that were encrypted and signed like its text, also under a non-ASCII name, and
 its text is read in the charset the sender named; mail from gpg4o and Exchange
-gateways, whose armour is base64-encoded, is decrypted; readable mail with an
+gateways, whose armour is base64-encoded, is decrypted, also PGP/MIME that
+Exchange turned into `multipart/mixed`; readable mail with an
 encrypted attachment or a forwarded encrypted mail is shown as it is, with the
 attachment still encrypted, instead of only the decrypted attachment; an
 encrypted message that cannot be decrypted says why instead of showing the raw

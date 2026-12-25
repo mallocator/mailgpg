@@ -599,10 +599,18 @@ extension GPGServiceImpl {
             return String(decodedBody[range]).data(using: .utf8) ?? data
         }
 
+        // PGP/MIME in another multipart: Exchange changes the type to
+        // multipart/mixed, and can send the encrypted part in base64.
+        let armorSource = RawMessage.inlineArmorSource(in: data) ?? data
+        if let part = RawMessage.pgpMIMECiphertextPart(in: armorSource) {
+            let (partHeaders, body) = splitMessage(part)
+            return decodedTransferData(body, encoding: foldedHeaderValue("content-transfer-encoding", in: partHeaders))
+        }
+
         // Fallback: raw search, e.g. for a block in an HTML part
         // Lenient, as above.
         // swiftlint:disable:next optional_data_string_conversion
-        let source = String(decoding: RawMessage.inlineArmorSource(in: data) ?? data, as: UTF8.self)
+        let source = String(decoding: armorSource, as: UTF8.self)
         if let range = inlinePGPRange(in: source) {
             return Data(source[range].utf8)
         }

@@ -91,4 +91,66 @@ final class EncryptedAttachmentTests: XCTestCase {
             XCTAssertTrue(shown.contains("Secret body"), "\(name): \(shown)")
         }
     }
+
+    // MARK: - Encrypted part in base64
+
+    private static func base64Part(_ body: Data, type: String = "application/octet-stream",
+                                   name: String = "encrypted.asc") -> String {
+        "Content-Type: \(type); name=\"\(name)\"\nContent-Transfer-Encoding: base64\n\n"
+            + body.base64EncodedString(options: [.lineLength76Characters, .endLineWithLineFeed])
+    }
+
+    private static let versionPart = "Content-Type: application/pgp-encrypted\n\nVersion: 1\n"
+
+    /// Without a version part, base64 files beside a text are attachments,
+    /// also when a client labels them with the version part's type.
+    func testReadableMail_withBase64Attachments_isNotEncrypted() {
+        let armor = Data(Self.armor.utf8), binary = Data([0x85, 0x01, 0x0C, 0x03])
+        let label = "application/pgp-encrypted"
+        let messages = [
+            ".asc": Self.mixed(Self.ownText, Self.base64Part(armor)),
+            ".pgp": Self.mixed(Self.ownText, Self.base64Part(binary, name: "report.pgp")),
+            "two labelled .asc": Self.mixed(
+                Self.ownText, Self.base64Part(armor, type: label), Self.base64Part(armor, type: label)),
+            "two labelled .pgp": Self.mixed(
+                Self.ownText, Self.base64Part(binary, type: label), Self.base64Part(binary, type: label)),
+            "version part + picture": Self.mixed(
+                Self.ownText, Self.versionPart, Self.base64Part(Data([0xFF, 0xD8, 0xFF, 0xE0]), name: "a.jpg"))
+        ]
+        for (name, message) in messages {
+            XCTAssertEqual(RawMessage.pgpContent(of: message), .init(isEncrypted: false, isSigned: false), name)
+        }
+    }
+
+    func testPGPMIME_inMixedWithBase64Part_isDecrypted() throws {
+        let homedir = try TempGPGHomedir()
+        func encrypt(_ options: [String]) throws -> Data {
+            let (output, stderr, code) = try homedir.run(
+                options + ["--trust-model", "always", "--encrypt", "--recipient", homedir.fingerprint],
+                input: Data("Secret body".utf8))
+            XCTAssertEqual(code, 0, "gpg encrypt failed: \(stderr)")
+            return output
+        }
+        let blank = "Content-Type: text/plain\n\n"
+        for (form, ciphertext) in ["armour": try encrypt(["--armor"]), "binary": try encrypt([])] {
+            let part = Self.base64Part(ciphertext)
+            let nested = "Content-Type: multipart/encrypted; protocol=\"application/pgp-encrypted\"; boundary=\"ENC\"\n\n"
+                + "--ENC\n\(Self.versionPart)\n--ENC\n\(part)\n--ENC--\n"
+            let exchange = Self.mixed(blank, Self.versionPart, part)
+            let exchangeText = try XCTUnwrap(String(data: exchange, encoding: .utf8))
+            let messages = [
+                "through Exchange": exchange,
+                "through Exchange, with CRLF": Data(exchangeText.replacingOccurrences(of: "\n", with: "\r\n").utf8),
+                "mailing list footer": Self.mixed(nested, Self.ownText)
+            ]
+            for (name, message) in messages {
+                XCTAssertTrue(RawMessage.pgpContent(of: message).isEncrypted, "\(form), \(name)")
+                var result: (Data?, Data?, Error?)
+                GPGServiceImpl(gnupgHome: homedir.path).decrypt(data: message) { result = ($0, $1, $2) }
+                XCTAssertNil(result.2, "\(form), \(name)")
+                let shown = result.0.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+                XCTAssertTrue(shown.contains("Secret body"), "\(form), \(name): \(shown)")
+            }
+        }
+    }
 }
