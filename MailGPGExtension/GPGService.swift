@@ -5,26 +5,28 @@ import Foundation
 
 // MARK: - HostAppReachability
 
-/// Thread-safe shared state tracking whether the GPG host app is reachable.
-/// `nil` = not yet checked, `true` = confirmed, `false` = unreachable.
+/// Thread-safe shared state tracking whether the GPG host app can be used.
+/// `nil` = not yet checked.
 /// Updated by GPGService after ping attempts and connection changes;
 /// read by MessageSecurityHandler to drive the compose button indicator.
 final class HostAppReachability: @unchecked Sendable {
     static let shared = HostAppReachability()
     private let lock = NSLock()
-    private var _isAvailable: Bool?
+    private var _availability: HelperAvailability?
     private var _isChecking = false
 
-    var isAvailable: Bool? {
-        get { lock.lock(); defer { lock.unlock() }; return _isAvailable }
-        set { lock.lock(); defer { lock.unlock() }; _isAvailable = newValue; _isChecking = false }
+    var availability: HelperAvailability? {
+        get { lock.lock(); defer { lock.unlock() }; return _availability }
+        set { lock.lock(); defer { lock.unlock() }; _availability = newValue; _isChecking = false }
     }
 
     /// Atomically claim the "checking" slot. Returns `true` if this caller
-    /// should perform the ping; `false` if another caller is already doing it.
+    /// should perform the ping; `false` if another caller is already doing it
+    /// or the answer is known. A missing GnuPG is checked every time: nothing
+    /// tells the extension that it was installed.
     func beginCheckIfNeeded() -> Bool {
         lock.lock(); defer { lock.unlock() }
-        guard _isAvailable == nil, !_isChecking else { return false }
+        guard _availability == nil || _availability == .gpgNotFound, !_isChecking else { return false }
         _isChecking = true
         return true
     }
@@ -61,9 +63,9 @@ actor GPGService {
         }
         // Permanently wire connection availability changes to HostAppReachability.
         // true  = connected, or interrupted and reconnecting → nil (re-checking, not confirmed yet)
-        // false = connection invalidated / host app quit → false (confirmed unavailable)
+        // false = connection invalidated / host app quit → not running
         connection.onAvailabilityChanged = { available in
-            HostAppReachability.shared.isAvailable = available ? nil : false
+            HostAppReachability.shared.availability = available ? nil : .hostAppNotRunning
         }
     }
 
@@ -93,16 +95,22 @@ actor GPGService {
     // MARK: - Diagnostics
 
     /// Calls the host app and returns its GPG version string.
-    /// A successful result confirms the full XPC round-trip is working.
+    /// A successful result confirms the full XPC round-trip is working. Mail's
+    /// buttons go by the last result (`HostAppReachability`).
     func ping() async throws -> String {
-        let version: String = try await call { proxy, relay in
-            proxy.ping { version, error in
-                if let error { relay.resume(throwing: error); return }
-                relay.resume(returning: version ?? "(no version returned)")
+        do {
+            let version: String = try await call { proxy, relay in
+                proxy.ping { version, error in
+                    if let error { relay.resume(throwing: error); return }
+                    relay.resume(returning: version ?? "(no version returned)")
+                }
             }
+            HostAppReachability.shared.availability = .available
+            return version
+        } catch {
+            HostAppReachability.shared.availability = GPGServiceConnection.availability(afterFailedPing: error)
+            throw error
         }
-        HostAppReachability.shared.isAvailable = true
-        return version
     }
 
     /// Returns a full snapshot of the GPG environment on the host machine.

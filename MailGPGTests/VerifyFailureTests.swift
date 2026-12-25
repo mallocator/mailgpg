@@ -67,6 +67,16 @@ final class VerifyFailureTests: XCTestCase {
         XCTAssertEqual(error?.localizedDescription, "GnuPG was not found. Install it with \"brew install gnupg\".")
     }
 
+    /// The compose panel and Mail's buttons go by the ping (MGP-185).
+    func testPingSaysGPGIsMissing() {
+        let service = GPGServiceImpl(gnupgHome: homedir.path, locateGPG: { throw GPGLocatorError.notFound })
+        service.ping { version, error in
+            XCTAssertNil(version)
+            XCTAssertEqual((error as NSError?)?.code, GPGXPCError.gpgNotFound.rawValue)
+            XCTAssertEqual(error?.localizedDescription, "GnuPG was not found. Install it with \"brew install gnupg\".")
+        }
+    }
+
     func testMalformedSignaturesAreStillInvalid() throws {
         let armored = try signature()
         let (key, _, _) = try homedir.run(["--armor", "--export"])

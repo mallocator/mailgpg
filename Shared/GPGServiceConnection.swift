@@ -9,6 +9,23 @@ import os
 
 private let xpcLog = Logger(subsystem: "net.pyxzl.mailgpg", category: "xpc")
 
+/// Whether the helper can sign and encrypt, as far as a ping tells.
+nonisolated enum HelperAvailability: Sendable {
+    case available
+    case hostAppNotRunning
+    /// The helper answers, but finds no gpg.
+    case gpgNotFound
+
+    /// Why Mail can't sign or encrypt; `nil` when it can.
+    var error: NSError? {
+        switch self {
+        case .available: nil
+        case .hostAppNotRunning: GPGXPCError.make(.hostAppNotRunning, message: GPGXPCError.hostAppNotRunningMessage)
+        case .gpgNotFound: GPGXPCError.make(.gpgNotFound, message: GPGXPCError.gpgNotFoundMessage)
+        }
+    }
+}
+
 /// Manages the lifecycle of the XPC connection from the extension to the host app.
 ///
 /// ## Ownership
@@ -113,19 +130,20 @@ nonisolated final class GPGServiceConnection: @unchecked Sendable {
         return typed
     }
 
-    /// Whether a failed ping says the host app is reachable: `nil` (unknown)
-    /// for an interruption, `false` for anything else.
+    /// What a failed ping says about the helper: `nil` (unknown) for an
+    /// interruption, `.gpgNotFound` when it answered so, and otherwise that it
+    /// is not running.
     ///
     /// A ping in flight when the host app restarts fails with an interruption.
     /// The connection survives it, and its interruption handler already set
     /// reachability to unknown; the ping's result can land after that, and a
-    /// `false` then would never be reset.
-    static func reachability(afterFailedPing error: Error) -> Bool? {
+    /// `.hostAppNotRunning` then would never be reset.
+    static func availability(afterFailedPing error: Error) -> HelperAvailability? {
         let nsError = error as NSError
         if nsError.domain == NSCocoaErrorDomain && nsError.code == NSXPCConnectionInterrupted {
             return nil
         }
-        return false
+        return GPGXPCError(nsError: error) == .gpgNotFound ? .gpgNotFound : .hostAppNotRunning
     }
 
     // MARK: - Connection management

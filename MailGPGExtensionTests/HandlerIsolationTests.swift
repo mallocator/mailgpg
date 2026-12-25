@@ -4,6 +4,38 @@
 import MailKit
 import XCTest
 
+@objc private protocol PingHostProtocol {
+    func ping(reply: @escaping (String?, Error?) -> Void)
+}
+
+/// Stands in for a helper that finds no gpg until it is installed.
+private nonisolated final class PingHost: NSObject, NSXPCListenerDelegate, PingHostProtocol, @unchecked Sendable {
+    let listener = NSXPCListener.anonymous()
+    private let lock = NSLock()
+    private var installed = false
+    var isGPGInstalled: Bool {
+        get { lock.withLock { installed } }
+        set { lock.withLock { installed = newValue } }
+    }
+
+    override init() {
+        super.init()
+        listener.delegate = self
+        listener.resume()
+    }
+
+    func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
+        connection.exportedInterface = NSXPCInterface(with: PingHostProtocol.self)
+        connection.exportedObject = self
+        connection.resume()
+        return true
+    }
+
+    func ping(reply: @escaping (String?, Error?) -> Void) {
+        if isGPGInstalled { reply("gpg", nil) } else { reply(nil, GPGXPCError.make(.gpgNotFound)) }
+    }
+}
+
 /// MailKit gives its session and message classes no public initializer, so the
 /// tests create these subclasses through `NSObject.init`. They answer without
 /// stored state, which that initializer would not set up.
@@ -283,7 +315,7 @@ final class HandlerIsolationTests: XCTestCase {
 
     func testMessageSecurityHandlerAnswers() {
         // A known answer keeps getEncodingStatus from pinging the helper.
-        HostAppReachability.shared.isAvailable = true
+        HostAppReachability.shared.availability = .available
         let statusGiven = expectation(description: "encoding status given")
         let encoded = expectation(description: "encode answered")
         onXPCQueue {
@@ -299,6 +331,38 @@ final class HandlerIsolationTests: XCTestCase {
             XCTAssertNil(handler.decodedMessage(forMessageData: Data("Subject: plain\r\n\r\nHello".utf8)))
         }
         wait(for: [statusGiven, encoded], timeout: 10)
+    }
+
+    /// Mail's buttons are off with the reason the compose panel shows, and come
+    /// back once GnuPG is installed, without a restart (MGP-185).
+    func testEncodingStatusFollowsGnuPG() async throws {
+        let host = PingHost()
+        defer { host.listener.invalidate() }
+        let service = GPGService(connection: GPGServiceConnection {
+            NSXPCConnection(listenerEndpoint: host.listener.endpoint)
+        })
+        let handler = MessageSecurityHandler(helper: .init(ping: { _ = try await service.ping() }))
+        HostAppReachability.shared.availability = nil
+        defer { HostAppReachability.shared.availability = .available }
+
+        func status() async -> (canSign: Bool, canEncrypt: Bool, reason: String?) {
+            await withCheckedContinuation { continuation in
+                handler.getEncodingStatus(for: makeFake(FakeMessage.self), composeContext: makeFake(FakeContext.self)) {
+                    continuation.resume(returning: ($0.canSign, $0.canEncrypt, $0.securityError?.localizedDescription))
+                }
+            }
+        }
+
+        let missing = await status()
+        XCTAssertFalse(missing.canSign)
+        XCTAssertFalse(missing.canEncrypt)
+        XCTAssertEqual(missing.reason, GPGXPCError.gpgNotFoundMessage)
+
+        host.isGPGInstalled = true
+        let installed = await status()
+        XCTAssertTrue(installed.canSign)
+        XCTAssertTrue(installed.canEncrypt)
+        XCTAssertNil(installed.reason)
     }
 
     /// Mail doesn't report every closed window, and its status request names no

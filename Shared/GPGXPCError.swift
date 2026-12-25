@@ -33,6 +33,9 @@ enum GPGXPCError: Int, Error {
     static let hostAppNotRunningMessage = "The MailGPG helper is not running. Open MailGPG.app once to start it; "
         + "if macOS asks, allow it in System Settings → General → Login Items."
 
+    /// What the user reads when the helper finds no gpg.
+    static let gpgNotFoundMessage = "GnuPG was not found. Install it with \"brew install gnupg\"."
+
     /// Why MailGPG leaves a key with a secret half alone. Names no gpg command: the key page shows the
     /// fingerprint in groups, and gpg reads each pasted group as a key of its own.
     static let ownKeyNotDeletedMessage = "This is your own key, and MailGPG never deletes a secret key. "

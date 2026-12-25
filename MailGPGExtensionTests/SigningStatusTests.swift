@@ -120,6 +120,17 @@ final class SigningStatusTests: XCTestCase {
         XCTAssertEqual(shown, .unavailable("The MailGPG helper is not running."))
     }
 
+    /// The helper runs, so opening MailGPG.app would change nothing (MGP-185).
+    @MainActor
+    func testPanelSaysGnuPGIsMissing() async throws {
+        let state = ComposeSessionState()
+        let panel = ComposeSessionViewController(
+            state: state, sender: { "me@example.com" },
+            helper: .init(ping: { throw GPGXPCError.make(.gpgNotFound) }))
+        let shown = try await open(panel, state: state) { $0 != .checking }
+        XCTAssertEqual(shown, .unavailable("GnuPG was not found. Install it with \"brew install gnupg\"."))
+    }
+
     /// Whether Mail asks for a new controller or shows the old one again.
     @MainActor
     func testReopenedPanelFollowsTheFromAddress() async throws {

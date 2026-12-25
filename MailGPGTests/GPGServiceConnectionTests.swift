@@ -169,7 +169,7 @@ final class GPGServiceConnectionTests: XCTestCase {
             _ = try await ping()
             XCTFail("the host app dropped the call")
         } catch {
-            XCTAssertNil(GPGServiceConnection.reachability(afterFailedPing: error))
+            XCTAssertNil(GPGServiceConnection.availability(afterFailedPing: error))
         }
     }
 
@@ -177,8 +177,8 @@ final class GPGServiceConnectionTests: XCTestCase {
     func testUnreachableHostAppIsUnavailable() {
         let notRunning = GPGXPCError.make(.hostAppNotRunning, message: GPGXPCError.hostAppNotRunningMessage)
         let invalidated = NSError(domain: NSCocoaErrorDomain, code: NSXPCConnectionInvalid)
-        XCTAssertEqual(GPGServiceConnection.reachability(afterFailedPing: notRunning), false)
-        XCTAssertEqual(GPGServiceConnection.reachability(afterFailedPing: invalidated), false)
+        XCTAssertEqual(GPGServiceConnection.availability(afterFailedPing: notRunning), .hostAppNotRunning)
+        XCTAssertEqual(GPGServiceConnection.availability(afterFailedPing: invalidated), .hostAppNotRunning)
     }
 
     /// An invalidated connection is replaced once, after the retry delay.

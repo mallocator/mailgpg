@@ -55,6 +55,8 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
     /// What decoding and encoding a message ask of the helper app and the
     /// settings. Tests pass their own.
     struct Helper: Sendable {
+        /// Leaves its result in `HostAppReachability`.
+        var ping: @Sendable () async throws -> Void = { _ = try await GPGService.shared.ping() }
         var decrypt: @Sendable (Data) async throws -> (plaintext: Data, status: SecurityStatus) = {
             try await GPGService.shared.decrypt(data: $0)
         }
@@ -139,31 +141,18 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
     func getEncodingStatus(for message: MEMessage, composeContext: MEComposeContext, completionHandler: @escaping @Sendable (MEOutgoingMessageEncodingStatus) -> Void) {
         let policy = self.offerPolicy(for: message)
 
-        // If we already know whether the host app is reachable, respond immediately.
-        if let available = HostAppReachability.shared.isAvailable {
-            completionHandler(Self.encodingStatus(hostAvailable: available, policy: policy))
-            return
-        }
-
-        // Unknown state — only one caller should ping; the rest return optimistic
-        // status for now (the banner in the compose panel covers the gap).
+        // Only one caller pings, and only if the answer isn't settled. The rest
+        // go by the last answer; without one they return optimistic status for
+        // now (the banner in the compose panel covers the gap).
         guard HostAppReachability.shared.beginCheckIfNeeded() else {
-            completionHandler(Self.encodingStatus(hostAvailable: true, policy: policy))
+            completionHandler(Self.encodingStatus(HostAppReachability.shared.availability, policy: policy))
             return
         }
 
         // The fixed ping() fails fast when the host app is offline (sub-second).
-        Task {
-            let available: Bool?
-            do {
-                _ = try await GPGService.shared.ping()
-                available = true
-            } catch {
-                available = GPGServiceConnection.reachability(afterFailedPing: error)
-            }
-            HostAppReachability.shared.isAvailable = available
-            // Unknown answers optimistically, as the callers that didn't ping do.
-            completionHandler(Self.encodingStatus(hostAvailable: available ?? true, policy: policy))
+        Task { [helper] in
+            try? await helper.ping()
+            completionHandler(Self.encodingStatus(HostAppReachability.shared.availability, policy: policy))
         }
     }
 
@@ -213,13 +202,12 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
                                      hasEvidence: GPGService.shared.hasPGPEvidence(for:))
     }
 
-    private static func encodingStatus(hostAvailable: Bool, policy: OutgoingMessage.Offer) -> MEOutgoingMessageEncodingStatus {
-        guard hostAvailable else {
+    /// Unknown (`nil`) answers optimistically.
+    private static func encodingStatus(_ availability: HelperAvailability?,
+                                       policy: OutgoingMessage.Offer) -> MEOutgoingMessageEncodingStatus {
+        if let error = availability?.error {
             return MEOutgoingMessageEncodingStatus(
-                canSign: false, canEncrypt: false,
-                securityError: GPGXPCError.make(.hostAppNotRunning,
-                    message: GPGXPCError.hostAppNotRunningMessage),
-                addressesFailingEncryption: [])
+                canSign: false, canEncrypt: false, securityError: error, addressesFailingEncryption: [])
         }
         // Don't populate addressesFailingEncryption — that causes Mail to
         // show a popup mid-composition when a recipient's key hasn't loaded yet.

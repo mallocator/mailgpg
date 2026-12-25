@@ -122,7 +122,8 @@ final class ComposeSessionState: ObservableObject, @unchecked Sendable {
 
 struct ComposeSecurityView: View {
     @ObservedObject var state: ComposeSessionState
-    @State private var hostAppAvailable: Bool? = nil
+    /// Why nothing can be signed or encrypted, once a ping failed.
+    @State private var helperProblem: String?
     @State private var showsKeys: Bool
     /// The From address now; it can change while the window is open.
     private let sender: @MainActor () -> String
@@ -149,11 +150,11 @@ struct ComposeSecurityView: View {
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 12) {
-                if hostAppAvailable == false {
+                if let helperProblem {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .foregroundStyle(.yellow)
-                        Text(GPGXPCError.hostAppNotRunningMessage)
+                        Text(helperProblem)
                             .font(.caption)
                             .foregroundStyle(.primary)
                     }
@@ -259,10 +260,15 @@ struct ComposeSecurityView: View {
                 state.signing = .checking
                 do {
                     try await helper.ping()
-                    hostAppAvailable = true
+                    helperProblem = nil
                 } catch {
-                    hostAppAvailable = false
-                    state.signing = .unavailable("The MailGPG helper is not running.")
+                    if GPGServiceConnection.availability(afterFailedPing: error) == .gpgNotFound {
+                        helperProblem = GPGXPCError.gpgNotFoundMessage
+                        state.signing = .unavailable(GPGXPCError.gpgNotFoundMessage)
+                    } else {
+                        helperProblem = GPGXPCError.hostAppNotRunningMessage
+                        state.signing = .unavailable("The MailGPG helper is not running.")
+                    }
                     return
                 }
                 let signing = await SigningStatus.load(sender: sender, secretKeys: helper.secretKeys)

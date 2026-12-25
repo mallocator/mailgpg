@@ -7,16 +7,21 @@ import XCTest
 /// Mail sizes the compose panel by its controller's `preferredContentSize`.
 final class ComposePanelSizeTests: XCTestCase {
 
-    /// The "helper is not running" bar appears once the ping fails, after the panel was sized without it (MGP-117).
+    /// The bar with the reason appears once the ping fails, after the panel was sized without it (MGP-117).
     @MainActor
     func testPanelGrowsForTheHelperBarAndTheRecipients() async throws {
+        for problem in [GPGXPCError.hostAppNotRunning, .gpgNotFound] { try await checkGrowth(for: problem) }
+    }
+
+    @MainActor
+    private func checkGrowth(for problem: GPGXPCError) async throws {
         let state = ComposeSessionState()
         let controller = ComposeSessionViewController(
             state: state, sender: { "me@example.com" },
             helper: .init(ping: {
                 // Like the real one, it answers after the panel is sized.
                 try await Task.sleep(for: .milliseconds(100))
-                throw GPGXPCError.make(.hostAppNotRunning)
+                throw GPGXPCError.make(problem)
             }))
         let window = NSWindow(contentViewController: controller)
         window.isReleasedWhenClosed = false

@@ -243,11 +243,9 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
 
     func ping(reply: @escaping (String?, Error?) -> Void) {
         do {
-            let path    = try GPGLocator.locate()
-            let version = try GPGLocator.version(at: path)
-            reply(version, nil)
+            reply(try GPGLocator.version(at: locateGPG()), nil)
         } catch {
-            reply(nil, GPGXPCError.make(.gpgNotFound, message: error.localizedDescription))
+            reply(nil, Self.gpgNotFoundError())
         }
     }
 
@@ -518,7 +516,7 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
     }
 
     private static func gpgNotFoundError() -> NSError {
-        GPGXPCError.make(.gpgNotFound, message: "GnuPG was not found. Install it with \"brew install gnupg\".")
+        GPGXPCError.make(.gpgNotFound, message: GPGXPCError.gpgNotFoundMessage)
     }
 
     /// Replies with an error only when the signature could not be checked; one

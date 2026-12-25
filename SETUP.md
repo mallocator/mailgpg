@@ -394,6 +394,12 @@ list are kept when it also reports an error, such as for a second keyring it
 can't open. Tested with real `gpg`, not tried in Mail; to see it, add a line
 `no-such-option` to `~/.gnupg/gpg.conf` and open a compose window.
 
+**A missing GnuPG is not a stopped helper** (`HelperAvailability` in
+`Shared/GPGServiceConnection.swift`): the compose panel and Mail's sign and
+encrypt buttons say that GnuPG was not found and how to install it. The buttons
+come back at the next change to the message once it is installed, and the panel
+when it is opened again. Tested with a stand-in for the helper, not in Mail.
+
 ## The send path fails closed
 
 **Every recipient needs a key** (`Shared/OutgoingMessage.swift`) — `encode`
