@@ -446,8 +446,9 @@ it went out encrypted to everyone, with no second `encode` at delivery.
 `MailGPG/GPGServiceImpl+Parsing.swift`): an encrypted message that cannot be
 decrypted shows "MailGPG could not decrypt this message." and the reason: no
 secret key (with the key IDs it was encrypted for), damaged data, a cancelled
-prompt, a wrong passphrase, a key GnuPG could not use, GnuPG still running after
-60 s, GnuPG not found, or the helper not running. The stored message is unchanged. The reason is never cached, so
+prompt, a wrong passphrase, a key GnuPG could not use, a message that unpacks to
+over 256 MB with its attachments (`GPGServiceImpl.decryptedSizeLimit`), GnuPG
+still running after 60 s, GnuPG not found, or the helper not running. The stored message is unchanged. The reason is never cached, so
 opening the message again tries again. Mail asks for a message about twice per
 opening, so a prompt you cancel comes up a second time.
 
@@ -465,8 +466,8 @@ Checked in Mail on macOS 27.2.1 in a VM on 2026-12-21: no key, damaged and cut
 off data, a cancelled and a slow prompt with the retry after each, the helper
 stopped, signed mail alone and inside encryption, restarts, Mailbox → Rebuild,
 and a new index (`Envelope Index` moved away). No loop, no crash, the stored
-messages byte for byte the same. A wrong passphrase, an unusable key and GnuPG
-not found were not tried in Mail.
+messages byte for byte the same. A wrong passphrase, an unusable key, a
+message over the size limit and GnuPG not found were not tried in Mail.
 
 ## A MailKit limit worth knowing
 

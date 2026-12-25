@@ -33,12 +33,22 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
     /// domain itself.
     let mailDomainLookup: [String]
 
+    /// The most bytes one message may decrypt to, its text and attachments
+    /// together. A compressed mail of 1 MB can unpack to gigabytes, and the
+    /// helper, the extension and Mail each hold all of it in memory. Mail
+    /// servers rarely take a message over 150 MB, so real mail stays below.
+    static let decryptedSizeLimit = 256 * 1024 * 1024
+
+    /// `decryptedSizeLimit`; tests pass a smaller one.
+    private let decryptedSizeLimit: Int
+
     /// Finds the gpg binary. Tests pass one that finds none.
     private let locateGPG: () throws -> String
 
     init(gnupgHome: String? = nil, protectSubject: Bool? = nil, pinnedKeys: [String: String]? = nil,
          keyservers: [String]? = nil, correspondents: CorrespondentStore = GPGServiceImpl.sharedCorrespondents,
          mailDomainLookup: [String] = ["--auto-key-locate", "clear,nodefault,wkd"],
+         decryptedSizeLimit: Int = GPGServiceImpl.decryptedSizeLimit,
          locateGPG: @escaping () throws -> String = GPGLocator.locate) {
         self.gnupgHome = gnupgHome
         self.protectSubjectOverride = protectSubject
@@ -46,6 +56,7 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
         self.keyserversOverride = keyservers
         self.correspondents = correspondents
         self.mailDomainLookup = mailDomainLookup
+        self.decryptedSizeLimit = decryptedSizeLimit
         self.locateGPG = locateGPG
         super.init()
     }
@@ -105,15 +116,18 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
     /// - stderr carries human-readable progress and error messages from GPG.
     /// Machine-readable `[GNUPG:]` status lines are NOT read from either
     /// stream — see `gpgWithStatus` for why, and use that when you need them.
-    func gpg(_ args: [String], input: Data? = nil) throws -> (stdout: Data, stderr: String, exitCode: Int32) {
+    func gpg(_ args: [String], input: Data? = nil, outputLimit: Int = .max)
+        throws -> (stdout: Data, stderr: String, exitCode: Int32) {
         // --no-tty: never attempt to open or read from a TTY.
         // Without this a background process with no terminal can hang waiting
         // for input that will never come.
-        try run(locateGPG(), args: ["--no-tty"] + args, input: input)
+        try run(locateGPG(), args: ["--no-tty"] + args, input: input, outputLimit: outputLimit)
     }
 
     /// Runs gpg, or the GnuPG tool at `path`, with its output captured as `gpg` describes.
-    func run(_ path: String, args: [String], input: Data? = nil)
+    /// Stops it and throws once it wrote more than `outputLimit` bytes to stdout. gpg's own
+    /// `--max-output` cuts the output off and still reports `DECRYPTION_OKAY`.
+    func run(_ path: String, args: [String], input: Data? = nil, outputLimit: Int = .max)
         throws -> (stdout: Data, stderr: String, exitCode: Int32) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
@@ -164,11 +178,19 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
         // Each is written by one reader; group.wait() orders the reads after both.
         nonisolated(unsafe) var stdout  = Data()
         nonisolated(unsafe) var errData = Data()
+        nonisolated(unsafe) var isTooLarge = false
         let group = DispatchGroup()
         group.enter()
         DispatchQueue.global(qos: .userInitiated).async {
-            stdout = outPipe.fileHandleForReading.readDataToEndOfFile()
-            group.leave()
+            defer { group.leave() }
+            // The pool frees each chunk; without it all stay until the end.
+            while autoreleasepool(invoking: {
+                let chunk = outPipe.fileHandleForReading.availableData
+                isTooLarge = chunk.count > outputLimit - stdout.count
+                if !isTooLarge { stdout.append(chunk) }
+                return !chunk.isEmpty && !isTooLarge
+            }) {}
+            if isTooLarge { process.terminate() }
         }
         group.enter()
         DispatchQueue.global(qos: .userInitiated).async {
@@ -177,6 +199,11 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
         }
         group.wait()
         process.waitUntilExit()
+        if isTooLarge {
+            log.error("run: stopped after more than \(outputLimit) bytes of output")
+            throw GPGXPCError.make(.gpgFailed, message: "It is too large to open: unpacked, it is over "
+                + "\(decryptedSizeLimit / 1_048_576) MB. Such a message can be an attempt to fill your Mac's memory.")
+        }
         return (stdout, String(gpgOutput: errData), process.terminationStatus)
     }
 
@@ -189,7 +216,7 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
     /// attacker can write to: a UID crafted to contain a newline and a forged
     /// status line would be indistinguishable from the real thing. The status
     /// file carries only what GPG itself wrote.
-    func gpgWithStatus(_ args: [String], input: Data? = nil)
+    func gpgWithStatus(_ args: [String], input: Data? = nil, outputLimit: Int = .max)
         throws -> (stdout: Data, stderr: String, status: String, exitCode: Int32) {
 
         let statusURL = FileManager.default.temporaryDirectory
@@ -203,7 +230,7 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
         }
         defer { try? FileManager.default.removeItem(at: statusURL) }
 
-        let result = try gpg(["--status-file", statusURL.path] + args, input: input)
+        let result = try gpg(["--status-file", statusURL.path] + args, input: input, outputLimit: outputLimit)
         let status = String(gpgOutput: (try? Data(contentsOf: statusURL)) ?? Data())
         return (result.stdout, result.stderr, status, result.exitCode)
     }
@@ -403,7 +430,7 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
             // auto-key-retrieve would look up an unknown signer key on its own.
             let (plaintext, _, statusText, code) = try gpgWithStatus(
                 ["--decrypt", "--batch", "--yes", "--no-auto-key-retrieve"],
-                input: payload)
+                input: payload, outputLimit: decryptedSizeLimit)
             // GPG exits non-zero (2) when the embedded signature can't be
             // verified (e.g. sender's public key not in keychain), even though
             // decryption itself succeeded. Treat DECRYPTION_OKAY as the
@@ -426,7 +453,8 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
             // the full message from the outer envelope headers.
             let reconstructed = reconstructDecryptedMessage(
                 original: data, plaintext: plaintext,
-                attachments: try decryptedAttachments(of: data, body: payload, bodyStatus: status))
+                attachments: try decryptedAttachments(of: data, body: payload, bodyStatus: status,
+                                                      sizeLimit: decryptedSizeLimit - plaintext.count))
             reply(reconstructed, try xpcEncode(enrichFromKeyring(status)), nil)
         } catch is GPGLocatorError {
             reply(nil, nil, Self.gpgNotFoundError())
@@ -447,8 +475,10 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
     /// text is `.encrypted` and the fingerprint rule drops a forged one.
     /// The same goes for a signature gpg can't check: the attachment is kept
     /// when it has one from the same key ID that fails for the same reason.
+    /// Throws when the attachments, also those left out, decrypt to more than
+    /// `sizeLimit` bytes together.
     private func decryptedAttachments(of data: Data, body: Data,
-                                      bodyStatus: SecurityStatus) throws -> [(filename: String, data: Data)] {
+                                      bodyStatus: SecurityStatus, sizeLimit: Int) throws -> [(filename: String, data: Data)] {
         let signedLikeTheText: (SecurityStatus) -> Bool
         switch bodyStatus {
         case .encrypted(let bodySigners):
@@ -468,9 +498,12 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
             return []
         }
         var kept: [(filename: String, data: Data)] = []
+        var remaining = sizeLimit
         for attachment in encryptedAttachments(in: data, excluding: body) {
             let (plaintext, _, statusText, _) = try gpgWithStatus(
-                ["--decrypt", "--batch", "--yes", "--no-auto-key-retrieve"], input: attachment.payload)
+                ["--decrypt", "--batch", "--yes", "--no-auto-key-retrieve"],
+                input: attachment.payload, outputLimit: remaining)
+            remaining -= plaintext.count
             // DECRYPTION_OKAY, not the exit code: gpg exits 2 on a missing
             // signer key, and 0 on a signed literal that was never encrypted.
             guard hasStatus("DECRYPTION_OKAY", in: statusText),

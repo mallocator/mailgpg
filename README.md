@@ -308,7 +308,8 @@ gateways, whose armour is base64-encoded, is decrypted; readable mail with an
 encrypted attachment or a forwarded encrypted mail is shown as it is, with the
 attachment still encrypted, instead of only the decrypted attachment; an
 encrypted message that cannot be decrypted says why instead of showing the raw
-block; a verified
+block; a small message that unpacks to over 256 MB ends in an error instead of
+filling the Mac's memory; a verified
 signature is no longer also shown as a `signature.asc` attachment, which could
 hang Mail on send and lose the message; a mail that is only an attachment no
 longer shows its file name outside the encrypted part; signed mail names the hash gpg used in
