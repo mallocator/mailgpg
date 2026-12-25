@@ -691,7 +691,8 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
         }
         return (makeDecodedMessage(data: displayed ?? plaintext, status: status,
                                    wasEncrypted: decryptStatus.isDecrypted,
-                                   banner: protectedSubjectBanner(outer: data, plaintext: plaintext)), status)
+                                   banner: protectedSubjectBanner(outer: data, plaintext: plaintext,
+                                                                  signedEntity: signedEntity)), status)
     }
 
     /// What stands in for a hidden subject: "..." from Memory Hole clients and
@@ -701,8 +702,15 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
     /// Protected subject: when the outer subject is a placeholder and the
     /// decrypted message has a real one, show it in a banner. Any other outer
     /// subject gets none: a mailing list's prefix would show it on every mail.
-    private nonisolated static func protectedSubjectBanner(outer: Data, plaintext: Data) -> MEDecodedMessageBanner? {
-        guard let inner = headerValue("subject", in: plaintext),
+    ///
+    /// In a mail signed first, then encrypted, the subject of `signedEntity` wins:
+    /// RFC 9788 takes protected headers from the Cryptographic Payload, the part
+    /// inside all signature and encryption layers. The signature doesn't cover the
+    /// multipart/signed headers around it, so theirs is only the fallback.
+    private nonisolated static func protectedSubjectBanner(outer: Data, plaintext: Data,
+                                                           signedEntity: Data? = nil) -> MEDecodedMessageBanner? {
+        guard let inner = signedEntity.flatMap({ headerValue("subject", in: $0) })
+                ?? headerValue("subject", in: plaintext),
               let outerSubject = headerValue("subject", in: outer),
               subjectPlaceholders.contains(outerSubject), inner != outerSubject else { return nil }
         return MEDecodedMessageBanner(
