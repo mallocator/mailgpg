@@ -158,28 +158,16 @@ nonisolated enum RawMessage {
         return [OwnPart(entity: entity, mediaType: mediaType, isArmored: isArmored, isBlank: isBlankText(entity))]
     }
 
-    /// The encrypted part of PGP/MIME, headers included: the first one after the
-    /// version part that holds an OpenPGP message. Nil when `entity` is not a
-    /// multipart with those two. The multipart's own type does not count.
-    static func pgpMIMECiphertextPart(in entity: Data) -> Data? {
-        guard let contentType = contentType(of: entity), mediaType(of: contentType).hasPrefix("multipart/"),
-              let boundary = parameter("boundary", in: contentType), !boundary.isEmpty,
-              let headersEnd = endOfHeaders(in: entity) else { return nil }
-        let parts = bodyParts(of: entity[headersEnd.upperBound...], boundary: boundary)
-        guard let version = parts.firstIndex(where: isVersionPart) else { return nil }
-        return parts[(version + 1)...].first(where: holdsCiphertext)
-    }
-
     /// Whether a part is the version part of PGP/MIME, which tells it from other
     /// mail: Exchange turns multipart/encrypted into multipart/mixed. Some
     /// clients label an encrypted file with that type.
-    private static func isVersionPart(_ part: Data) -> Bool {
+    static func isVersionPart(_ part: Data) -> Bool {
         mediaType(of: contentType(of: part) ?? "") == versionPartType && !holdsCiphertext(part)
     }
 
     /// Whether a part's body, decoded when it is base64, is an OpenPGP message:
     /// armoured, or binary starting with a session key packet (RFC 9580 §5.1, §5.3).
-    private static func holdsCiphertext(_ part: Data) -> Bool {
+    static func holdsCiphertext(_ part: Data) -> Bool {
         if part.range(of: inlineMessageMarker) != nil { return true }
         guard let headersEnd = endOfHeaders(in: part) else { return false }
         var body = Data(part[headersEnd.upperBound...])

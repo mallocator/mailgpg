@@ -564,7 +564,7 @@ extension GPGServiceImpl {
         // PGP/MIME in another multipart: Exchange changes the type to
         // multipart/mixed, and can send the encrypted part in base64.
         let armorSource = RawMessage.inlineArmorSource(in: data) ?? data
-        if let part = RawMessage.pgpMIMECiphertextPart(in: armorSource) {
+        if let part = pgpMIMECiphertextPart(in: armorSource) {
             let (partHeaders, body) = splitMessage(part)
             return RawMessage.decodedTransferData(body, encoding: foldedHeaderValue("content-transfer-encoding", in: partHeaders))
         }
@@ -583,6 +583,18 @@ extension GPGServiceImpl {
         }
 
         return data
+    }
+
+    /// The encrypted part of PGP/MIME, headers included: the first one after the
+    /// version part that holds an OpenPGP message. Nil when `entity` is not a
+    /// multipart with those two. The multipart's own type does not count.
+    private func pgpMIMECiphertextPart(in entity: Data) -> Data? {
+        guard let contentType = RawMessage.contentType(of: entity), RawMessage.mediaType(of: contentType).hasPrefix("multipart/"),
+              let boundary = RawMessage.parameter("boundary", in: contentType), !boundary.isEmpty,
+              let headersEnd = RawMessage.endOfHeaders(in: entity) else { return nil }
+        let parts = RawMessage.bodyParts(of: entity[headersEnd.upperBound...], boundary: boundary)
+        guard let version = parts.firstIndex(where: RawMessage.isVersionPart) else { return nil }
+        return parts[(version + 1)...].first(where: RawMessage.holdsCiphertext)
     }
 
     /// The attachments of an inline-PGP message that are encrypted on their
