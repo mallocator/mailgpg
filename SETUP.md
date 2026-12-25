@@ -246,7 +246,8 @@ blind-copied.
 
 **Protected subjects** (`MailGPG/GPGServiceImpl+MIME.swift`) — the Subject can
 travel inside the encrypted entity, with the outer one replaced by the `...`
-placeholder the decode path recognises. **Off by default**, with a "Hide subject
+placeholder. A received mail with `...` or `[...]` (RFC 9788, Delta Chat) outside
+shows its real subject in a banner. **Off by default**, with a "Hide subject
 line" toggle in the compose panel: recipients whose client does not implement
 protected headers see `...` and no explanation.
 

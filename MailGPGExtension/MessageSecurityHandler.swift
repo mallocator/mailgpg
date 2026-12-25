@@ -706,13 +706,17 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
                                    banner: protectedSubjectBanner(outer: data, plaintext: plaintext)), status)
     }
 
-    /// Protected subject (RFC 3156 / Memory Hole): when the outer subject is
-    /// the placeholder "..." and the decrypted message has a real one, show it
-    /// in a banner.
+    /// What stands in for a hidden subject: "..." from Memory Hole clients and
+    /// ours, "[...]" from RFC 9788 ones such as Delta Chat.
+    private nonisolated static let subjectPlaceholders: Set = ["...", "[...]"]
+
+    /// Protected subject: when the outer subject is a placeholder and the
+    /// decrypted message has a real one, show it in a banner. Any other outer
+    /// subject gets none: a mailing list's prefix would show it on every mail.
     private nonisolated static func protectedSubjectBanner(outer: Data, plaintext: Data) -> MEDecodedMessageBanner? {
         guard let inner = headerValue("subject", in: plaintext),
               let outerSubject = headerValue("subject", in: outer),
-              outerSubject == "...", inner != outerSubject else { return nil }
+              subjectPlaceholders.contains(outerSubject), inner != outerSubject else { return nil }
         return MEDecodedMessageBanner(
             title: "🔒 Subject: \(IncomingMessage.decodeMIMEWords(inner))",
             primaryActionTitle: "",
