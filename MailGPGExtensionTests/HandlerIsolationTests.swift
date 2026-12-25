@@ -209,6 +209,78 @@ final class HandlerIsolationTests: XCTestCase {
         XCTAssertEqual(state.encryptionProblem, "Some recipients have no usable key.")
     }
 
+    /// Looks up bob@mgp146.invalid with encryption off, among `keys`, with
+    /// `pinned` as the key last used; returns also the pin afterwards.
+    private func lookUpLocally(_ keys: [KeyInfo], pinned: String? = nil) async throws
+        -> (status: RecipientKeyStatus?, key: String?, pin: String?) {
+        let address = "bob@mgp146.invalid"
+        let suite = "HandlerIsolationTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = CorrespondentStore(defaults: defaults)
+        if let pinned { store.pin(fingerprint: pinned, for: address) }
+
+        let handler = ComposeSessionHandler()
+        handler.correspondents = store
+        handler.listPublicKeys = { keys }
+        let session = makeFake(PlainRecipientSession.self)
+        let state = ComposeStateStore.shared.register(session)
+        defer { ComposeStateStore.shared.remove(session.sessionID) }
+        _ = await handler.annotateAddressesForSession(session)
+        return (state.recipientKeyStatus[address], state.recipientKeys[address]?.fingerprint,
+                store.pinnedFingerprint(for: address))
+    }
+
+    private func bobsKey(_ fingerprint: String, revoked: Bool = false, canEncrypt: Bool = true,
+                         verified: Bool = false) -> KeyInfo {
+        let address = "bob@mgp146.invalid"
+        return KeyInfo(fingerprint: fingerprint, keyID: fingerprint, email: address, name: "Bob",
+                       trustLevel: .unknown, validity: .unknown, hasSecretKey: false, expiresAt: nil,
+                       createdAt: nil, isRevoked: revoked, emails: [address],
+                       addressValidity: verified ? [address: .full] : [:], canEncrypt: canEncrypt)
+    }
+
+    /// A key without a usable encryption subkey, or disabled in gpg, was shown
+    /// as available and pinned while encryption was off (MGP-174).
+    func testLocalKeyThatCannotEncryptIsNotUsed() async throws {
+        let signOnly = bobsKey("SIGNONLY", canEncrypt: false)
+        let alone = try await lookUpLocally([signOnly])
+        XCTAssertEqual(alone.status, .notFound)
+        XCTAssertNil(alone.key)
+        XCTAssertNil(alone.pin)
+
+        let both = try await lookUpLocally([signOnly, bobsKey("ENCRYPTS")])
+        XCTAssertEqual(both.status, .found)
+        XCTAssertEqual(both.key, "ENCRYPTS")
+        XCTAssertEqual(both.pin, "ENCRYPTS")
+    }
+
+    /// A revoked pinned key showed as no key while encryption was off (MGP-174).
+    /// gpg can report a revoked key without the capability to encrypt.
+    func testRevokedPinnedLocalKeyIsNamed() async throws {
+        let revoked = bobsKey("REVOKED", revoked: true, canEncrypt: false)
+        let signOnly = bobsKey("SIGNONLY", canEncrypt: false)
+        let named = try await lookUpLocally([signOnly, revoked], pinned: "REVOKED")
+        XCTAssertEqual(named.status, .keyRevoked)
+        XCTAssertEqual(named.key, "REVOKED")
+        XCTAssertEqual(named.pin, "REVOKED")
+
+        let neverUsed = try await lookUpLocally([revoked])
+        XCTAssertEqual(neverUsed.status, .notFound)
+    }
+
+    func testReplacementWinsOverRevokedPinnedLocalKey() async throws {
+        let revoked = bobsKey("REVOKED", revoked: true, canEncrypt: false)
+        let changed = try await lookUpLocally([revoked, bobsKey("NEW")], pinned: "REVOKED")
+        XCTAssertEqual(changed.status, .keyChanged)
+        XCTAssertEqual(changed.key, "NEW")
+        XCTAssertEqual(changed.pin, "REVOKED")
+
+        let verified = try await lookUpLocally([revoked, bobsKey("NEW", verified: true)], pinned: "REVOKED")
+        XCTAssertEqual(verified.status, .found)
+        XCTAssertEqual(verified.pin, "NEW")
+    }
+
     func testMessageSecurityHandlerAnswers() {
         // A known answer keeps getEncodingStatus from pinging the helper.
         HostAppReachability.shared.isAvailable = true

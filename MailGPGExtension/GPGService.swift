@@ -361,15 +361,7 @@ actor GPGService {
 
     // MARK: - Pinned recipient keys and evidence of PGP use
 
-    private let correspondents: CorrespondentStore
-
-    nonisolated func pinnedFingerprint(for email: String) -> String? {
-        correspondents.pinnedFingerprint(for: email)
-    }
-
-    nonisolated func pin(fingerprint: String, for email: String) {
-        correspondents.pin(fingerprint: fingerprint, for: email)
-    }
+    let correspondents: CorrespondentStore
 
     nonisolated func recordEncryptedSend(to email: String) {
         correspondents.recordEncryptedSend(to: email)
@@ -377,10 +369,6 @@ actor GPGService {
 
     nonisolated func recordPGPReceived(from email: String) {
         correspondents.recordPGPReceived(from: email)
-    }
-
-    nonisolated func recordWKDKey(for email: String) {
-        correspondents.recordWKDKey(for: email)
     }
 
     nonisolated func hasPGPEvidence(for email: String) -> Bool {

@@ -24,6 +24,8 @@ nonisolated final class ComposeSessionHandler: NSObject, MEComposeSessionHandler
     /// Tests replace these two, so they don't ask the installed helper.
     var lookupKey: @Sendable (String) async throws -> KeyInfo? = { try await GPGService.shared.lookupKey(email: $0) }
     var listPublicKeys: @Sendable () async throws -> [KeyInfo] = { try await GPGService.shared.listPublicKeys() }
+    /// Tests replace this, so they neither read nor write the user's pins.
+    var correspondents = GPGService.shared.correspondents
 
     // MARK: - Session lifecycle
 
@@ -102,11 +104,7 @@ nonisolated final class ComposeSessionHandler: NSObject, MEComposeSessionHandler
             localKeysByEmail = [:]
         } else {
             do {
-                localKeysByEmail = KeyInfo.keysByAddress(
-                    try await listPublicKeys()
-                        .filter { $0.isUsable() },
-                    pinned: GPGService.shared.pinnedFingerprint(for:)
-                )
+                localKeysByEmail = localKeys(for: addresses.map(\.bareAddress), in: try await listPublicKeys())
             } catch {
                 for address in addresses {
                     let email = address.bareAddress
@@ -129,11 +127,11 @@ nonisolated final class ComposeSessionHandler: NSObject, MEComposeSessionHandler
 
                 // Trust on first use: remember the fingerprint per address and
                 // refuse silently swapping it.
-                let pinned = GPGService.shared.pinnedFingerprint(for: email)
+                let pinned = correspondents.pinnedFingerprint(for: email)
                 let status = RecipientKeyStatus(key: key, for: email, pinned: pinned)
                 keyStatus[email] = status
                 recipientKeys[email] = key
-                if let key, key.viaWKD { GPGService.shared.recordWKDKey(for: email) }
+                if let key, key.viaWKD { correspondents.recordWKDKey(for: email) }
 
                 switch (status, key) {
                 case (.found, let key?):
@@ -141,7 +139,7 @@ nonisolated final class ComposeSessionHandler: NSObject, MEComposeSessionHandler
                     // key whose user ID for this address the user verified
                     // locally — verifying is the deliberate act that accepts
                     // a replacement.
-                    GPGService.shared.pin(fingerprint: key.fingerprint, for: email)
+                    correspondents.pin(fingerprint: key.fingerprint, for: email)
                     annotations[address] = .success(withLocalizedDescription: "Key: \(key.keyID)")
                 case (.keyRevoked, let key?):
                     annotations[address] = .error(withLocalizedDescription: "Key \(key.keyID) was revoked")
@@ -161,6 +159,19 @@ nonisolated final class ComposeSessionHandler: NSObject, MEComposeSessionHandler
 
         await publish(keyStatus, keys: recipientKeys, to: state)
         return annotations
+    }
+
+    /// The key per address out of a full listing, chosen as the helper's
+    /// `lookupKey` does: one that can encrypt, else the pinned key if it was
+    /// revoked, to say so rather than that there is no key.
+    private func localKeys(for emails: [String], in listing: [KeyInfo]) -> [String: KeyInfo] {
+        var keys = KeyInfo.keysByAddress(listing.filter { $0.isUsable() && $0.canEncrypt },
+                                         pinned: correspondents.pinnedFingerprint(for:))
+        for email in emails where keys[email] == nil {
+            guard let pinned = correspondents.pinnedFingerprint(for: email) else { continue }
+            keys[email] = listing.first { $0.fingerprint == pinned && $0.isRevoked }
+        }
+        return keys
     }
 
     /// Hand a lookup's result to its window and to the offer policy.
