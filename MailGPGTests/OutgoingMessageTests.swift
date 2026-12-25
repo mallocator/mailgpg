@@ -107,6 +107,22 @@ final class OutgoingMessageTests: XCTestCase {
         }
     }
 
+    /// MGP-186: Manage Keys offers a key as the default exactly when it could sign for one of its addresses.
+    func testSigningProblemNamesEveryKeyThatIsSkipped() {
+        let cases: [(KeyInfo, String?)] = [
+            (secretKey("LIVE", expires: 100), nil),
+            (secretKey("REVOKED", expires: -1, revoked: true), "revoked"),
+            (secretKey("EXPIRED", expires: -1, signing: .expired), "expired"),
+            (secretKey("SUBKEY", signing: .expired), "signing subkey expired"),
+            (secretKey("MISSING", signing: .missing), "no signing subkey usable on this Mac"),
+            (secretKey("NOADDRESS", emails: []), "no usable address"),
+        ]
+        for (key, problem) in cases {
+            XCTAssertEqual(key.signingProblem(at: now), problem)
+            XCTAssertEqual(signer([key]) == nil, problem != nil, key.fingerprint)
+        }
+    }
+
     func testNoSignerWithoutAMatchingUsableKey() {
         XCTAssertNil(signer([secretKey("OTHER", emails: ["work@example.com"]),
                              secretKey("EXPIRED", expires: 0)]))

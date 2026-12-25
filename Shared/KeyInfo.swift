@@ -131,6 +131,19 @@ struct KeyInfo: Codable, Identifiable, Equatable {
         !isRevoked && (expiresAt.map { $0 > date } ?? true)
     }
 
+    /// Why MailGPG never signs mail with this secret key at `date`, in words for
+    /// Manage Keys. nil when it can: then `signingKey` may choose it.
+    func signingProblem(at date: Date = Date()) -> String? {
+        if isRevoked { return "revoked" }
+        if !isUsable(at: date) { return "expired" }
+        switch signing {
+        case .expired: return "signing subkey expired"
+        case .missing: return "no signing subkey usable on this Mac"
+        // Every user ID is revoked, or none holds an address mail can match.
+        case .available: return emails.isEmpty ? "no usable address" : nil
+        }
+    }
+
     // `Identifiable` — SwiftUI needs a stable `id` property.
     var id: String { fingerprint }
 }

@@ -1,0 +1,153 @@
+// KeyManagementViewTests.swift
+// MailGPGExtensionTests
+
+import AppKit
+import SwiftUI
+import XCTest
+
+/// What Manage Keys shows and lets you choose, driven through its accessibility tree.
+@MainActor
+final class KeyManagementViewTests: XCTestCase {
+
+    private var preferred: String?
+    private var secretKeys: [KeyInfo] = []
+    private var publicKeys: [KeyInfo] = []
+    private var window: NSWindow?
+
+    override func tearDown() async throws {
+        window?.close()
+        window = nil
+    }
+
+    private func key(_ name: String, expired: Bool = false, revoked: Bool = false,
+                     signing: KeyInfo.Signing = .available) -> KeyInfo {
+        let address = "\(name.lowercased())@example.com"
+        return KeyInfo(fingerprint: name, keyID: "AB12AB12", email: address, name: name,
+                       trustLevel: .ultimate, validity: .ultimate, hasSecretKey: true,
+                       expiresAt: expired ? Date(timeIntervalSinceNow: -86_400) : nil, createdAt: nil,
+                       isRevoked: revoked, emails: expired || revoked ? [] : [address], signing: signing)
+    }
+
+    private func open() {
+        // SwiftUI builds the tree only once an assistive app asks for it, which is what this says.
+        NSApplication.shared.accessibilitySetValue(
+            true, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
+        let view = KeyManagementView(keyImport: KeyImport(), helper: .init(
+            secretKeys: { self.secretKeys }, publicKeys: { self.publicKeys },
+            preferredKey: { self.preferred }, setPreferredKey: { self.preferred = $0 }))
+        let window = NSWindow(contentViewController: NSHostingController(
+            rootView: NavigationStack { view }.frame(width: 340, height: 700)))
+        window.isReleasedWhenClosed = false
+        window.orderFrontRegardless()
+        self.window = window
+    }
+
+    /// The first element with `text` in its label or value, once there is one.
+    private func element(_ text: String) async throws -> AccessibleElement {
+        for _ in 0..<100 {
+            if let found = tree().first(where: { $0.says(text) }) { return found }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        return try XCTUnwrap(nil, "No \(text) in \(tree().map(\.description))")
+    }
+
+    private func tree() -> [AccessibleElement] {
+        window.map { AccessibleElement(object: $0).withDescendants } ?? []
+    }
+
+    /// The row of the key called `name`; each name is in its row's label.
+    private func isDefault(_ name: String) -> Bool {
+        tree().contains { $0.says("\(name)@example.com") && $0.says("Default signing key") }
+    }
+
+    func testOnlyKeysThatCanSignCanBeChosen() async throws {
+        secretKeys = [key("alice"), key("expired", expired: true), key("revoked", revoked: true),
+                      key("subkey", signing: .expired), key("missing", signing: .missing)]
+        open()
+        for (name, reason) in [("expired", "Can't sign: expired"), ("revoked", "Can't sign: revoked"),
+                               ("subkey", "Can't sign: signing subkey expired"),
+                               ("missing", "Can't sign: no signing subkey usable on this Mac")] {
+            let row = try await element("\(name)@example.com")
+            _ = row.press()
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertNil(preferred, name)
+            XCTAssertNotEqual(row.role, "AXButton", name)
+            XCTAssertTrue(tree().contains { $0.says(reason) }, reason)
+        }
+        let alice = try await element("alice@example.com")
+        XCTAssertTrue(alice.press())
+        _ = try await element("Default signing key")
+        XCTAssertEqual(preferred, "alice")
+        XCTAssertTrue(isDefault("alice"))
+    }
+
+    func testStoredDefaultThatCannotSignIsNotShownAsDefault() async throws {
+        for stored in [key("stored", expired: true), key("stored", revoked: true), key("stored", signing: .expired)] {
+            secretKeys = [stored, key("alice")]
+            preferred = "stored"
+            open()
+            _ = try await element("alice@example.com")
+            XCTAssertFalse(tree().contains { $0.says("Default signing key") })
+            window?.close()
+        }
+    }
+
+    func testEmptyPublicKeyringSaysSo() async throws {
+        open()
+        let tab = try await element("All Public Keys")
+        _ = tab.press()
+        _ = try await element("No Public Keys")
+        XCTAssertFalse(tree().contains { $0.says("No Results") })
+    }
+
+    func testSearchWithoutHitsKeepsTheSearchScreen() async throws {
+        publicKeys = [key("alice")]
+        open()
+        let tab = try await element("All Public Keys")
+        _ = tab.press()
+        _ = try await element("alice@example.com")
+        let search = try XCTUnwrap(window?.toolbar?.items.compactMap { $0 as? NSSearchToolbarItem }.first)
+        search.beginSearchInteraction()
+        search.searchField.stringValue = "nobody"
+        NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: search.searchField)
+        search.searchField.sendAction(search.searchField.action, to: search.searchField.target)
+        _ = try await element("No Results")
+        XCTAssertFalse(tree().contains { $0.says("No Public Keys") })
+    }
+}
+
+/// SwiftUI's elements and the table rows answer the accessibility calls without adopting the protocol.
+@MainActor
+private struct AccessibleElement {
+    let object: NSObject
+
+    private func answer(_ call: String, _ argument: String? = nil) -> Any? {
+        let selector = Selector(call)
+        return object.responds(to: selector)
+            ? object.perform(selector, with: argument)?.takeUnretainedValue() : nil
+    }
+
+    var role: String { answer("accessibilityRole") as? String ?? "" }
+
+    var description: String {
+        ([role] + ["accessibilityLabel", "accessibilityValue"].compactMap { answer($0) as? String })
+            .joined(separator: " | ")
+    }
+
+    func says(_ text: String) -> Bool { description.contains(text) }
+
+    var withDescendants: [AccessibleElement] {
+        var children = answer("accessibilityChildren") as? [NSObject] ?? []
+        if children.isEmpty {
+            children = answer("accessibilityAttributeValue:", "AXChildren") as? [NSObject] ?? []
+        }
+        return [self] + children.flatMap { AccessibleElement(object: $0).withDescendants }
+    }
+
+    func press() -> Bool {
+        let selector = Selector(("accessibilityPerformPress"))
+        guard object.responds(to: selector) else { return false }
+        typealias Press = @convention(c) (NSObject, Selector) -> Bool
+        return unsafeBitCast(object.method(for: selector), to: Press.self)(object, selector)
+    }
+}

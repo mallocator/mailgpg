@@ -6,9 +6,21 @@ import SwiftUI
 struct KeyManagementView: View {
     @ObservedObject var keyImport: KeyImport
     @State private var selectedTab: Int
+    private let helper: Helper
 
-    init(keyImport: KeyImport) {
+    /// Where the tabs get the keys and keep the default one. Tests replace it.
+    struct Helper {
+        var secretKeys: @MainActor () async throws -> [KeyInfo] = { try await GPGService.shared.listSecretKeys() }
+        var publicKeys: @MainActor () async throws -> [KeyInfo] = { try await GPGService.shared.listPublicKeys() }
+        var preferredKey: @MainActor () async -> String? = { await GPGService.shared.getDefaultSigningKey() }
+        var setPreferredKey: @MainActor (String) async -> Void = {
+            await GPGService.shared.setDefaultSigningKey($0)
+        }
+    }
+
+    init(keyImport: KeyImport, helper: Helper = Helper()) {
         self.keyImport = keyImport
+        self.helper = helper
         _selectedTab = State(initialValue: keyImport.isPending ? 1 : 0)
     }
 
@@ -40,9 +52,9 @@ struct KeyManagementView: View {
             Divider()
 
             if selectedTab == 0 {
-                MyKeysTab()
+                MyKeysTab(helper: helper)
             } else {
-                PublicKeysTab()
+                PublicKeysTab(helper: helper)
                 ImportKeyBar(keyImport: keyImport)
             }
         }
@@ -52,6 +64,7 @@ struct KeyManagementView: View {
 // MARK: - My Keys tab (secret keys)
 
 private struct MyKeysTab: View {
+    let helper: KeyManagementView.Helper
     @State private var keys: [KeyInfo] = []
     @State private var defaultFingerprint: String? = nil
     @State private var isLoading = false
@@ -85,8 +98,8 @@ private struct MyKeysTab: View {
         isLoading = true
         errorMessage = nil
         do {
-            keys = try await GPGService.shared.listSecretKeys()
-            defaultFingerprint = await GPGService.shared.getDefaultSigningKey()
+            keys = try await helper.secretKeys()
+            defaultFingerprint = await helper.preferredKey()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -95,7 +108,7 @@ private struct MyKeysTab: View {
 
     private func setDefault(_ fingerprint: String) {
         Task {
-            await GPGService.shared.setDefaultSigningKey(fingerprint)
+            await helper.setPreferredKey(fingerprint)
             defaultFingerprint = fingerprint
         }
     }
@@ -103,49 +116,60 @@ private struct MyKeysTab: View {
 
 private struct SecretKeyRow: View {
     let key: KeyInfo
+    /// Whether it is the stored default. It counts only while the key can sign.
     let isDefault: Bool
     let onSelect: () -> Void
 
     var body: some View {
-        Button(action: onSelect) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(key.name.isEmpty ? key.email : key.name)
-                        .font(.callout)
-                        .foregroundStyle(.primary)
-                    Text(key.email)
-                        .font(.caption)
+        if let problem = key.signingProblem() {
+            row(problem: problem)
+                .accessibilityElement(children: .combine)
+        } else {
+            Button(action: onSelect) { row(problem: nil) }
+                .buttonStyle(.plain)
+        }
+    }
+
+    private func row(problem: String?) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(key.name.isEmpty ? key.email : key.name)
+                    .font(.callout)
+                    .foregroundStyle(problem == nil ? .primary : .secondary)
+                Text(key.email)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 4) {
+                    Text("ID: \(key.keyID)")
+                        .font(.caption2)
                         .foregroundStyle(.secondary)
-                    HStack(spacing: 4) {
-                        Text("ID: \(key.keyID)")
+                    if let expiry = key.expiresAt {
+                        Text("· Expires \(expiry.formatted(date: .abbreviated, time: .omitted))")
                             .font(.caption2)
-                            .foregroundStyle(.secondary)
-                        if let expiry = key.expiresAt {
-                            Text("· Expires \(expiry.formatted(date: .abbreviated, time: .omitted))")
-                                .font(.caption2)
-                                .foregroundStyle(expiry < Date() ? Color.red : Color.secondary)
-                        }
-                        if key.isRevoked {
-                            Text("· REVOKED")
-                                .font(.caption2)
-                                .foregroundStyle(.red)
-                        }
+                            .foregroundStyle(expiry < Date() ? Color.red : Color.secondary)
                     }
                 }
-                Spacer()
-                if isDefault {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(.blue)
+                if let problem {
+                    Text("Can't sign: \(problem)")
+                        .font(.caption2)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            Spacer()
+            if isDefault && problem == nil {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(.blue)
+                    .accessibilityLabel("Default signing key")
+            }
         }
-        .buttonStyle(.plain)
     }
 }
 
 // MARK: - All Public Keys tab
 
 private struct PublicKeysTab: View {
+    let helper: KeyManagementView.Helper
     @State private var keys: [KeyInfo] = []
     @State private var isLoading = false
     @State private var errorMessage: String? = nil
@@ -168,6 +192,10 @@ private struct PublicKeysTab: View {
             } else if let error = errorMessage {
                 ContentUnavailableView("Error", systemImage: "exclamationmark.triangle",
                                        description: Text(error))
+            } else if keys.isEmpty {
+                ContentUnavailableView("No Public Keys",
+                                       systemImage: "key.slash",
+                                       description: Text("No GPG public keys found on this device."))
             } else if filteredKeys.isEmpty {
                 ContentUnavailableView.search(text: searchText)
             } else {
@@ -189,7 +217,7 @@ private struct PublicKeysTab: View {
         isLoading = true
         errorMessage = nil
         do {
-            keys = try await GPGService.shared.listPublicKeys()
+            keys = try await helper.publicKeys()
                 .sorted { $0.email.lowercased() < $1.email.lowercased() }
         } catch {
             errorMessage = error.localizedDescription

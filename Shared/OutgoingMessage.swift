@@ -218,7 +218,7 @@ nonisolated enum OutgoingMessage {
     static func signingKey(for sender: String, in keys: [KeyInfo], preferred: String?,
                            at date: Date = Date()) -> KeyInfo? {
         preferredOrNewest(keys.filter {
-            $0.isUsable(at: date) && $0.signing == .available && $0.emails.contains(sender)
+            $0.signingProblem(at: date) == nil && $0.emails.contains(sender)
         }, preferred: preferred)
     }
 
