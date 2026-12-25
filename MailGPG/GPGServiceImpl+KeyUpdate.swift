@@ -45,7 +45,7 @@ extension GPGServiceImpl {
         return try localKeys([pinned]).first
     }
 
-    private func localKeys(_ fingerprints: [String]) throws -> [KeyInfo] {
+    func localKeys(_ fingerprints: [String]) throws -> [KeyInfo] {
         let fingerprints = try fingerprints.map {
             try validatedKeyIdentifier($0, fieldName: "fingerprint", allowShort: false)
         }

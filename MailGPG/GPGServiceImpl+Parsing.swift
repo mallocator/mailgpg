@@ -476,18 +476,9 @@ extension GPGServiceImpl {
     /// fingerprint and fill in its trust level and every live address on it.
     /// A key that can't be found locally gets `.unknown` and no addresses.
     func enrichFromKeyring(_ status: SecurityStatus) -> SecurityStatus {
-        func key(forFingerprint fp: String) -> KeyInfo? {
-            guard let fp = try? validatedKeyIdentifier(fp, fieldName: "fingerprint", allowShort: false)
-            else { return nil }
-            guard let (out, _, code) = try? gpg(["--list-keys", "--with-colons",
-                                                  "--fixed-list-mode", fp]),
-                  code == 0 else { return nil }
-            return parseColonOutput(String(gpgOutput: out),
-                                    wantSecretKeys: false).first
-        }
         func enrich(_ signers: [Signer]) -> [Signer] {
             signers.map {
-                let key = key(forFingerprint: $0.fingerprint)
+                let key = try? localKeys([$0.fingerprint]).first
                 // Use validity (lsign/web-of-trust result) rather than ownertrust so the
                 // trust badge in the UI reflects whether the key has actually been verified.
                 // The extension narrows it to the sender's user ID once it knows the From.

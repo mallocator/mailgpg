@@ -60,10 +60,12 @@ extension GPGServiceImpl {
     func resolveKey(email: String, forEncryption: Bool = false, onImport: () -> Void = {}) throws -> KeyInfo? {
         let keyservers = currentKeyservers()
 
-        func locate(_ args: [String]) throws -> (Data, String, Int32) {
-            let (out, stderr, status, code) = try gpgWithStatus(args)
+        /// The keys gpg found and imported.
+        func locate(_ args: [String]) throws -> [KeyInfo] {
+            let (out, _, status, code) = try gpgWithStatus(args)
             if importChangedKeyring(status: status) { onImport() }
-            return (out, stderr, code)
+            guard code == 0 || hasStatus("IMPORT_OK", in: status) else { return [] }
+            return parseColonOutput(String(gpgOutput: out), wantSecretKeys: false)
         }
 
         // gpg reads options after operands too, so an address from a mail
@@ -100,15 +102,13 @@ extension GPGServiceImpl {
             // hit says the recipient's own mail domain publishes this key for
             // this address right now; a keyserver hit says only that somebody
             // uploaded it at some point.
-            let (wkdOut, _, wkdCode) = try locate(mailDomainLookup + [
+            let published = try locate(mailDomainLookup + [
                 "--keyserver-options", "timeout=10",
                 "--no-auto-check-trustdb",
                 "--with-colons", "--fixed-list-mode",
                 "--locate-external-keys", "--", email
             ])
-            if wkdCode == 0, var key = usableKey(for: email, in:
-                parseColonOutput(String(gpgOutput: wkdOut), wantSecretKeys: false),
-                forEncryption: forEncryption, pinned: pinned) {
+            if var key = usableKey(for: email, in: published, forEncryption: forEncryption, pinned: pinned) {
                 key.viaWKD = true
                 log.info("resolveKey: found via WKD")
                 return key
@@ -118,7 +118,7 @@ extension GPGServiceImpl {
             // --keyserver-options timeout=10: don't block indefinitely.
             // --no-auto-check-trustdb: skip trust-DB rebuild (~1 s saved).
             for ks in keyservers {
-                let (out, _, code) = try locate([
+                let found = try locate([
                     "--keyserver", ks,
                     "--auto-key-locate", "clear,nodefault,keyserver",
                     "--keyserver-options", "timeout=10",
@@ -126,11 +126,9 @@ extension GPGServiceImpl {
                     "--with-colons", "--fixed-list-mode",
                     "--locate-external-keys", "--", email
                 ])
-                guard code == 0, let key = usableKey(for: email, in:
-                    parseColonOutput(String(gpgOutput: out), wantSecretKeys: false),
-                    forEncryption: forEncryption, pinned: pinned)
-                else { continue }
-                return key
+                if let key = usableKey(for: email, in: found, forEncryption: forEncryption, pinned: pinned) {
+                    return key
+                }
             }
         }
 
@@ -145,7 +143,7 @@ extension GPGServiceImpl {
             let (_, _, status, code) = try gpgWithStatus([
                 "--keyserver", keyserver, "--keyserver-options", "timeout=10", "--recv-keys", keyID
             ])
-            guard code == 0 else {
+            guard code == 0 || hasStatus("IMPORT_OK", in: status) else {
                 failures.insert(receiveFailure(in: status))
                 continue
             }
@@ -242,11 +240,12 @@ extension GPGServiceImpl {
                    reply: @escaping (Error?) -> Void) {
         do {
             let fingerprint = try validatedKeyIdentifier(fingerprint, fieldName: "fingerprint", allowShort: false)
-            let (status, stderr, code) = try gpg(
-                ["--batch", "--yes", "--status-fd", "1", "--delete-keys", fingerprint])
-            guard code == 0 else {
+            let (_, stderr, status, code) = try gpgWithStatus(["--batch", "--yes", "--delete-keys", fingerprint])
+            // gpg can delete the key and still exit with an error, as in `listKeys`.
+            let isDeleted = try code == 0 || !hasStatus("DELETE_PROBLEM", in: status) && isMissing(fingerprint)
+            guard isDeleted else {
                 // DELETE_PROBLEM 2: gpg refuses while the secret key is here. Its stderr is translated.
-                if String(gpgOutput: status).contains("[GNUPG:] DELETE_PROBLEM 2") {
+                if status.contains("[GNUPG:] DELETE_PROBLEM 2") {
                     throw GPGXPCError.make(.gpgFailed, message: GPGXPCError.ownKeyNotDeletedMessage)
                 }
                 throw GPGXPCError.make(.gpgFailed,
@@ -258,6 +257,13 @@ extension GPGServiceImpl {
             Self.logNSError(error as NSError, prefix: "deleteKey: error")
             reply(error as NSError)
         }
+    }
+
+    /// Whether gpg searched the keyring and has no such key.
+    private func isMissing(_ fingerprint: String) throws -> Bool {
+        let (out, _, status, _) = try gpgWithStatus(["--list-keys", "--with-colons", fingerprint])
+        return !String(gpgOutput: out).split(separator: "\n").contains { $0.hasPrefix("pub:") }
+            && searchedKeyring(status: status)
     }
 
     func setTrust(fingerprint: String,
@@ -282,7 +288,9 @@ extension GPGServiceImpl {
             let (_, importStderr, importCode) = try gpg(
                 ["--batch", "--import-ownertrust", tmpURL.path])
             log.info("setTrust import: code=\(importCode)")
-            guard importCode == 0 else {
+            // gpg can set it and still exit with an error, as in `listKeys`.
+            let isSet = try importCode == 0 || localKeys([fingerprint]).first?.trustLevel == trustLevel
+            guard isSet else {
                 throw GPGXPCError.make(.gpgFailed,
                     message: "gpg import-ownertrust failed (code \(importCode)): \(importStderr)")
             }
@@ -305,10 +313,10 @@ extension GPGServiceImpl {
 
     /// Key IDs of your own primary keys. Their exportable certifications are
     /// your own verification too, and `--quick-lsign-key` adds no local
-    /// signature next to one.
+    /// signature next to one. Keys listed despite an error count, as in `listKeys`.
     func ownKeyIDs() -> Set<String> {
-        guard let (out, _, code) = try? gpg(["--list-secret-keys", "--with-colons", "--fixed-list-mode"]),
-              code == 0 else { return [] }
+        guard let (out, _, _) = try? gpg(["--list-secret-keys", "--with-colons", "--fixed-list-mode"])
+        else { return [] }
         return Set(String(gpgOutput: out).components(separatedBy: "\n").compactMap { line in
             let f = line.components(separatedBy: ":")
             return f.first == "sec" && f.count > 4 ? f[4] : nil
@@ -321,7 +329,11 @@ extension GPGServiceImpl {
             // --lsign-key asks which user IDs to sign once some already are, which
             // batch mode can't answer; --quick-lsign-key signs every unsigned one.
             let (_, stderr, code) = try gpg(["--batch", "--quick-lsign-key", fingerprint])
-            guard code == 0 else {
+            // gpg can sign and still exit with an error, as in `listKeys`. Then only a signature
+            // on every address counts; a key without addresses stays an error.
+            let isSigned = try code == 0
+                || listKeys(["--list-keys", "--with-sig-check", fingerprint], secret: false).first?.isVerified == true
+            guard isSigned else {
                 throw GPGXPCError.make(.gpgFailed, message: "gpg lsign-key failed: \(stderr)")
             }
             _ = try? gpg(["--batch", "--check-trustdb"])
@@ -336,11 +348,7 @@ extension GPGServiceImpl {
     func previewKey(keyData: Data, reply: @escaping (Data?, Error?) -> Void) {
         do {
             let (key, addresses) = try singlePublicKey(in: keyData)
-            let (out, stderr, code) = try gpg(["--list-keys", "--with-colons", "--fixed-list-mode"])
-            guard code == 0 else {
-                throw GPGXPCError.make(.gpgFailed, message: "gpg list-keys failed: \(stderr)")
-            }
-            let known = parseColonOutput(String(gpgOutput: out), wantSecretKeys: false)
+            let known = try listKeys(["--list-keys"], secret: false)
             let others = known.filter { $0.fingerprint != key.fingerprint }.flatMap { other in
                 // `emails` is empty once every user ID expired or was revoked; `email` still names one.
                 addresses.filter { address in
@@ -401,10 +409,10 @@ extension GPGServiceImpl {
             let fingerprint = try validatedKeyIdentifier(
                 fingerprint, fieldName: "fingerprint", allowShort: false)
             let addr = try validatedAutocryptAddress(addr)
-            let (out, stderr, code) = try gpg(
+            let (out, stderr, status, code) = try gpgWithStatus(
                 ["--no-armor", "--export", "--export-options", "export-minimal",
                  "--export-filter", "keep-uid=mbox = \(addr)", fingerprint])
-            guard code == 0, !out.isEmpty else {
+            guard code == 0 || hasStatus("EXPORTED", in: status), !out.isEmpty else {
                 throw GPGXPCError.make(.gpgFailed, message: "gpg export failed: \(stderr)")
             }
             // When no user ID matches, gpg still succeeds and writes the key
@@ -433,7 +441,8 @@ extension GPGServiceImpl {
             let addr = try validatedAutocryptAddress(addr)
             let (shown, showErr, showCode) = try gpg(
                 ["--batch", "--show-keys", "--with-colons"], input: keyData)
-            guard showCode == 0 else {
+            // gpg can show the key and still exit with an error, as in `listKeys`.
+            guard showCode == 0 || !shown.isEmpty else {
                 throw GPGXPCError.make(.gpgFailed, message: "gpg show-keys failed: \(showErr)")
             }
             try checkSinglePublicKey(String(gpgOutput: shown))
@@ -481,7 +490,7 @@ extension GPGServiceImpl {
             let (_, stderr, statusText, code) = try gpgWithStatus(
                 ["--import", "--batch", "--yes"] + extraArgs,
                 input: keyData)
-            guard code == 0 else {
+            guard code == 0 || hasStatus("IMPORT_OK", in: statusText) else {
                 throw GPGXPCError.make(.gpgFailed, message: "gpg import failed: \(stderr)")
             }
             guard let fingerprint = parseImportedFingerprint(from: statusText) else {

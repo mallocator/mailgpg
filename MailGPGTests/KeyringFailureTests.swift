@@ -1,5 +1,6 @@
 // KeyringFailureTests.swift
-// MailGPGTests – the key lists and the lookup when gpg itself fails, through real GPG (MGP-146).
+// MailGPGTests – the key lists and the lookup when gpg itself fails, through real GPG (MGP-146),
+// and what gpg did although it ends with an error (MGP-164).
 
 import XCTest
 @testable import MailGPG
@@ -108,6 +109,194 @@ final class KeyringFailureTests: XCTestCase {
         let answer = lookup("nobody@mgp146.invalid")
         XCTAssertNil(answer.fingerprints)
         XCTAssertNil(answer.error)
+    }
+
+    // MARK: - Done despite an error (MGP-164)
+
+    private let bobsAddress = "bob@mgp164.invalid"
+
+    /// Bob's public key, made in his own keyring. Its second user ID is `bob2@mgp164.invalid`.
+    private func bobsKey() throws -> (data: Data, fingerprint: String) {
+        let bob = try TempGPGHomedir()
+        let unattended = ["--batch", "--pinentry-mode", "loopback", "--passphrase", ""]
+        for command in [["--quick-gen-key", "Bob <\(bobsAddress)>", "ed25519", "sign", "never"],
+                        ["--quick-add-uid", bobsAddress, "Bob <bob2@mgp164.invalid>"]] {
+            let (_, stderr, code) = try bob.run(unattended + command)
+            XCTAssertEqual(code, 0, stderr)
+        }
+        let (listing, _, _) = try bob.run(["--list-keys", "--with-colons", bobsAddress])
+        let fingerprint = try XCTUnwrap(service.parseColonOutput(String(gpgOutput: listing), wantSecretKeys: false).first)
+            .fingerprint
+        return (try bob.run(["--armor", "--export", fingerprint]).0, fingerprint)
+    }
+
+    /// Imports Bob's key, all of it or only the user ID for `address`, with gpg itself.
+    private func addBobsKey(only address: String? = nil) throws -> (data: Data, fingerprint: String) {
+        let bob = try bobsKey()
+        let filter = address.map { ["--import-filter", "keep-uid=mbox = \($0)"] } ?? []
+        let (_, stderr, code) = try homedir.run(["--batch"] + filter + ["--import"], input: bob.data)
+        XCTAssertEqual(code, 0, stderr)
+        return bob
+    }
+
+    private func breakSecondKeyring() throws {
+        try write("keyring /nonexistent/mgp164.kbx\n", to: "gpg.conf")
+        XCTAssertEqual(try homedir.run(["--list-keys"]).2, 2)
+    }
+
+    private func bobInKeyring() throws -> KeyInfo? { try service.resolveKey(email: bobsAddress) }
+
+    private func lsign(_ fingerprint: String) -> Error? {
+        var result: Error?
+        service.lsignKey(fingerprint: fingerprint) { result = $0 }
+        return result
+    }
+
+    private func delete(_ fingerprint: String) -> Error? {
+        var result: Error?
+        service.deleteKey(fingerprint: fingerprint) { result = $0 }
+        return result
+    }
+
+    func testPreviewAndImportDespiteAnError() throws {
+        let bob = try bobsKey()
+        try breakSecondKeyring()
+
+        var preview: (data: Data?, error: Error?)
+        service.previewKey(keyData: bob.data) { preview = ($0, $1) }
+        XCTAssertNil(preview.error)
+        XCTAssertEqual(try xpcDecode(KeyImportPreview.self, from: XCTUnwrap(preview.data)).key.fingerprint, bob.fingerprint)
+
+        var imported: (data: Data?, error: Error?)
+        service.importKey(keyData: bob.data, fingerprint: bob.fingerprint) { imported = ($0, $1) }
+        XCTAssertNil(imported.error)
+        XCTAssertEqual(try xpcDecode(KeyInfo.self, from: XCTUnwrap(imported.data)).fingerprint, bob.fingerprint)
+        XCTAssertEqual(try bobInKeyring()?.fingerprint, bob.fingerprint)
+    }
+
+    func testAutocryptImportDespiteAnError() throws {
+        let bob = try bobsKey()
+        try breakSecondKeyring()
+        var result: (data: Data?, changed: Bool, error: Error?) = (nil, false, nil)
+        service.importAutocryptKey(keyData: bob.data, addr: bobsAddress) { result = ($0, $1, $2) }
+        XCTAssertNil(result.error)
+        XCTAssertTrue(result.changed)
+        XCTAssertEqual(try bobInKeyring()?.emails, [bobsAddress])
+    }
+
+    func testImportThatFailsIsAnError() throws {
+        let bob = try bobsKey()
+        try breakSecondKeyring()
+        // gpg reads the keyring here but can't lock or write it.
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: homedir.path)
+        var result: (data: Data?, error: Error?)
+        service.importKey(keyData: bob.data, fingerprint: bob.fingerprint) { result = ($0, $1) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: homedir.path)
+        XCTAssertNil(result.data)
+        let message = try XCTUnwrap(result.error).localizedDescription
+        XCTAssertTrue(message.contains("gpg import failed"), message)
+        XCTAssertNil(try bobInKeyring())
+    }
+
+    func testVerifyDespiteAnError() throws {
+        let bob = try addBobsKey()
+        try breakSecondKeyring()
+        XCTAssertNil(lsign(bob.fingerprint))
+        XCTAssertEqual(try bobInKeyring()?.isVerified, true)
+    }
+
+    /// Also when an earlier signature covers only one of the two user IDs.
+    func testVerificationThatFailsIsAnError() throws {
+        let bob = try addBobsKey(only: bobsAddress)
+        XCTAssertNil(lsign(bob.fingerprint))
+        let (_, stderr, code) = try homedir.run(["--batch", "--import"], input: bob.data)
+        XCTAssertEqual(code, 0, stderr)
+        try breakSecondKeyring()
+        // Without its secret half your key can't sign.
+        try FileManager.default.removeItem(atPath: homedir.path + "/private-keys-v1.d")
+
+        let message = try XCTUnwrap(lsign(bob.fingerprint)).localizedDescription
+        XCTAssertTrue(message.contains("gpg lsign-key failed"), message)
+        XCTAssertEqual(try bobInKeyring()?.locallyVerified, [bobsAddress])
+        XCTAssertNotNil(lsign(String(repeating: "0", count: 40)), "A key that is not here")
+    }
+
+    func testOwnKeysFoundDespiteAnError() throws {
+        try breakSecondKeyring()
+        XCTAssertEqual(service.ownKeyIDs(), [String(homedir.fingerprint.suffix(16))])
+    }
+
+    func testSignerDetailsDespiteAnError() throws {
+        try breakSecondKeyring()
+        let signer = Signer(email: homedir.email, fingerprint: homedir.fingerprint, trustLevel: .unknown)
+        guard case .signed(let signers) = service.enrichFromKeyring(.signed(signers: [signer])) else {
+            return XCTFail("Still a signed message")
+        }
+        XCTAssertEqual(signers.map(\.emails), [[homedir.email]])
+        XCTAssertEqual(signers.map(\.trustLevel), [.ultimate])
+    }
+
+    func testDeleteDespiteAnError() throws {
+        let bob = try addBobsKey()
+        try breakSecondKeyring()
+        XCTAssertNil(delete(bob.fingerprint))
+        XCTAssertNil(try bobInKeyring())
+        XCTAssertNotNil(delete(bob.fingerprint), "It is gone already")
+        XCTAssertEqual(delete(homedir.fingerprint)?.localizedDescription, GPGXPCError.ownKeyNotDeletedMessage)
+    }
+
+    func testDeletionThatFailsIsAnError() throws {
+        let bob = try addBobsKey()
+        try breakSecondKeyring()
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: homedir.path)
+        let error = delete(bob.fingerprint)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: homedir.path)
+        XCTAssertNotNil(error)
+        XCTAssertEqual(try bobInKeyring()?.fingerprint, bob.fingerprint)
+    }
+
+    func testAutocryptExportDespiteAnError() throws {
+        try breakSecondKeyring()
+        func export(_ fingerprint: String, _ address: String) -> (data: Data?, error: Error?) {
+            var result: (data: Data?, error: Error?)
+            service.exportAutocryptKey(fingerprint: fingerprint, addr: address) { result = ($0, $1) }
+            return result
+        }
+        let exported = export(homedir.fingerprint, homedir.email)
+        XCTAssertNil(exported.error)
+        XCTAssertEqual(exported.data?.isEmpty, false)
+        XCTAssertNotNil(export(homedir.fingerprint, bobsAddress).error, "No such address on the key")
+        XCTAssertNotNil(export(String(repeating: "0", count: 40), homedir.email).error, "No such key")
+    }
+
+    func testKeyserverLookupsDespiteAnError() throws {
+        let bob = try bobsKey()
+        let keyserver = try LocalKeyserver(armoredKey: String(gpgOutput: bob.data))
+        try breakSecondKeyring()
+        let online = GPGServiceImpl(gnupgHome: homedir.path, pinnedKeys: [:], keyservers: [keyserver.url])
+
+        XCTAssertEqual(try online.resolveKey(email: bobsAddress)?.fingerprint, bob.fingerprint)
+        XCTAssertNil(delete(bob.fingerprint))
+        var fetched: (data: Data?, error: Error?)
+        online.fetchKey(keyID: bob.fingerprint) { fetched = ($0, $1) }
+        XCTAssertNil(fetched.error)
+        XCTAssertEqual(try xpcDecode(KeyInfo.self, from: XCTUnwrap(fetched.data)).fingerprint, bob.fingerprint)
+    }
+
+    func testTrustSetDespiteAnError() throws {
+        let bob = try addBobsKey()
+        try breakSecondKeyring()
+        var error: Error?
+        service.setTrust(fingerprint: bob.fingerprint, level: TrustLevel.full.rawValue) { error = $0 }
+        XCTAssertNil(error)
+        XCTAssertEqual(try bobInKeyring()?.trustLevel, .full)
+
+        // gpg can't write its trust database here.
+        let database = homedir.path + "/trustdb.gpg"
+        try FileManager.default.setAttributes([.posixPermissions: 0o400], ofItemAtPath: database)
+        service.setTrust(fingerprint: bob.fingerprint, level: TrustLevel.marginal.rawValue) { error = $0 }
+        XCTAssertNotNil(error)
+        XCTAssertEqual(try bobInKeyring()?.trustLevel, .full)
     }
 
     private func missingKeyStatus() throws -> String {
