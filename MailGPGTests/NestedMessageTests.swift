@@ -1,6 +1,6 @@
 // NestedMessageTests.swift
-// MailGPGTests – signed inside encrypted and encrypted inside signed, through
-// real GPG, the way the extension's decode takes them apart.
+// MailGPGTests – signed, signed inside encrypted and encrypted inside signed,
+// through real GPG, the way the extension's decode takes them apart.
 
 import XCTest
 @testable import MailGPG
@@ -49,36 +49,41 @@ final class NestedMessageTests: XCTestCase {
         return out
     }
 
-    // MARK: - Signed inside encrypted
-
-    /// mutt and KMail sign first, then encrypt the multipart/signed entity.
-    /// Stored with LF headers, with CRLF content in the signed body: the
-    /// decrypted entity's headers end at its first blank line, not the first
-    /// CRLF one inside the body.
-    func testMuttStyleSignedThenEncrypted_verifiesTheInnerSignature() throws {
+    /// A signed entity as mutt and KMail write it, stored with LF headers, with
+    /// CRLF content in the signed body: its headers end at its first blank line,
+    /// not the first CRLF one inside the body.
+    private func signedEntity(transferEncoding: String? = nil,
+                              encode: (Data) -> String = { String(bytes: $0, encoding: .utf8) ?? "" }) throws -> String {
         let part = "Content-Type: text/plain; charset=us-ascii\nContent-Disposition: inline\n\n"
             + "Hello from mutt\r\n\r\n> quoted with CRLF\r\n"
         // RFC 3156 §5: the signature is over the CRLF canonical form.
         let canonical = part.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\n", with: "\r\n")
         let signature = try gpgOutput(["--detach-sign", "--armor", "--local-user", homedir.fingerprint],
                                       input: Data(canonical.utf8))
-        let entity = "Content-Type: multipart/signed; micalg=pgp-sha256;\n"
+        return "Content-Type: multipart/signed; micalg=pgp-sha256;\n"
             + "\tprotocol=\"application/pgp-signature\"; boundary=\"mutt1\"\n"
             + "Content-Disposition: inline\n\n"
             + "--mutt1\n\(part)\n--mutt1\n"
-            + "Content-Type: application/pgp-signature; name=\"signature.asc\"\n\n"
-            + (try XCTUnwrap(String(data: signature, encoding: .utf8))) + "\n--mutt1--\n"
+            + "Content-Type: application/pgp-signature; name=\"signature.asc\"\n"
+            + (transferEncoding.map { "Content-Transfer-Encoding: \($0)\n" } ?? "") + "\n"
+            + encode(signature) + "\n--mutt1--\n"
+    }
+
+    private func encryptedMessage(_ entity: String) throws -> Data {
         let ciphertext = try gpgOutput(["--encrypt", "--armor", "--recipient", homedir.fingerprint],
                                        input: Data(entity.utf8))
-        let message = "From: \(homedir.email)\nTo: \(homedir.email)\nSubject: mutt\nMIME-Version: 1.0\n"
+        return Data(("From: \(homedir.email)\nTo: \(homedir.email)\nSubject: mutt\nMIME-Version: 1.0\n"
             + "Content-Type: multipart/encrypted; protocol=\"application/pgp-encrypted\"; boundary=\"enc1\"\n\n"
             + "--enc1\nContent-Type: application/pgp-encrypted\n\nVersion: 1\n\n"
             + "--enc1\nContent-Type: application/octet-stream\n\n"
-            + (try XCTUnwrap(String(data: ciphertext, encoding: .utf8))) + "\n--enc1--\n"
+            + (try XCTUnwrap(String(data: ciphertext, encoding: .utf8))) + "\n--enc1--\n").utf8)
+    }
 
-        let (plaintext, decryptStatus) = try decrypt(Data(message.utf8))
+    /// The status the reader sees for a message with a signed entity inside.
+    private func assertInnerSignatureVerifies(_ message: Data, _ note: String = "") throws {
+        let (plaintext, decryptStatus) = try decrypt(message)
         guard case .encrypted(let embedded) = decryptStatus else {
-            return XCTFail("Expected .encrypted, got \(decryptStatus)")
+            return XCTFail("Expected .encrypted, got \(decryptStatus) \(note)")
         }
         XCTAssertTrue(embedded.isEmpty, "The signature is not one gpg --decrypt sees")
 
@@ -86,9 +91,69 @@ final class NestedMessageTests: XCTestCase {
                                                "The decrypted message must still be multipart/signed")
         let status = SecurityStatus.nested(decryption: decryptStatus, signature: try verify(signed, detached))
         guard case .encrypted(let signers) = status else {
-            return XCTFail("Expected .encrypted with the inner signer, got \(status)")
+            return XCTFail("Expected .encrypted with the inner signer, got \(status) \(note)")
         }
-        XCTAssertEqual(signers.map(\.email), [homedir.email])
+        XCTAssertEqual(signers.map(\.email), [homedir.email], note)
+    }
+
+    // MARK: - Encoded signature part
+
+    /// The signature part as mail programs and scripts encode it (MGP-166).
+    private static let signatureEncodings: [(name: String, encode: @Sendable (Data) -> String)] = [
+        ("base64", { $0.base64EncodedString(options: [.lineLength76Characters, .endLineWithLineFeed]) }),
+        ("Quoted-Printable", {
+            (String(bytes: $0, encoding: .utf8) ?? "").replacingOccurrences(of: "=", with: "=3D")
+        })
+    ]
+
+    func testEncodedSignaturePart_verifies() throws {
+        for (name, encode) in Self.signatureEncodings {
+            let entity = try signedEntity(transferEncoding: name, encode: encode)
+            let (signed, detached) = try XCTUnwrap(RawMessage.signedParts(of: Data(entity.utf8)), name)
+            guard case .signed(let signers) = try verify(signed, detached) else {
+                XCTFail("Expected .signed for \(name)"); continue
+            }
+            XCTAssertEqual(signers.map(\.email), [homedir.email], name)
+        }
+    }
+
+    func testEncodedSignaturePart_insideEncryption_verifies() throws {
+        for (name, encode) in Self.signatureEncodings {
+            let entity = try signedEntity(transferEncoding: name, encode: encode)
+            try assertInnerSignatureVerifies(try encryptedMessage(entity), name)
+        }
+    }
+
+    func testEncodedSignaturePart_changedTextIsInvalid() throws {
+        for (name, encode) in Self.signatureEncodings {
+            let entity = try signedEntity(transferEncoding: name, encode: encode)
+                .replacingOccurrences(of: "Hello from mutt", with: "Hello from Mutt")
+            let (signed, detached) = try XCTUnwrap(RawMessage.signedParts(of: Data(entity.utf8)), name)
+            let status = try verify(signed, detached)
+            guard case .signatureInvalid(let reason, _) = status else {
+                XCTFail("Expected .signatureInvalid for \(name), got \(status)"); continue
+            }
+            XCTAssertTrue(reason.hasPrefix("Bad signature"), "\(name): \(reason)")
+        }
+    }
+
+    /// Damaged base64, base64 of nothing, and base64 of something else.
+    func testEncodedSignaturePart_undecodableIsInvalidNotUnsigned() throws {
+        for body in ["LS0tL", "!!!!", "====", "SGVsbG8="] {
+            let entity = try signedEntity(transferEncoding: "base64") { _ in body }
+            let (signed, detached) = try XCTUnwrap(RawMessage.signedParts(of: Data(entity.utf8)), body)
+            let status = try verify(signed, detached)
+            guard case .signatureInvalid = status else {
+                XCTFail("Expected .signatureInvalid for \(body), got \(status)"); continue
+            }
+        }
+    }
+
+    // MARK: - Signed inside encrypted
+
+    /// mutt and KMail sign first, then encrypt the multipart/signed entity.
+    func testMuttStyleSignedThenEncrypted_verifiesTheInnerSignature() throws {
+        try assertInnerSignatureVerifies(try encryptedMessage(try signedEntity()))
     }
 
     // MARK: - Encrypted inside signed

@@ -395,6 +395,61 @@ nonisolated enum RawMessage {
         return nil
     }
 
+    // MARK: - Content-Transfer-Encoding
+
+    /// A MIME part body as bytes, decoded according to its Content-Transfer-Encoding.
+    /// Base64 that does not decode is returned as it is.
+    static func decodedTransferData(_ body: Data, encoding: String?) -> Data {
+        switch encoding?.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "base64":
+            return Data(base64Encoded: body, options: .ignoreUnknownCharacters) ?? body
+        case "quoted-printable":
+            // Quoted-printable is ASCII by definition.
+            // swiftlint:disable:next optional_data_string_conversion
+            return decodeQuotedPrintableData(String(decoding: body, as: UTF8.self))
+        default:
+            return body
+        }
+    }
+
+    /// Decode a quoted-printable encoded body (RFC 2045) into raw bytes.
+    /// Decoding to Data first preserves multi-byte UTF-8 sequences (e.g. =C3=A9 → é)
+    /// instead of mapping each =XX byte to a separate UnicodeScalar.
+    static func decodeQuotedPrintableData(_ s: String) -> Data {
+        let bytes = Array(s.utf8)
+        var result: [UInt8] = []
+        result.reserveCapacity(bytes.count)
+
+        func isHex(_ b: UInt8) -> Bool {
+            (48...57).contains(b) || (65...70).contains(b) || (97...102).contains(b)
+        }
+        func hexVal(_ b: UInt8) -> UInt8 {
+            switch b {
+            case 48...57:  return b - 48
+            case 65...70:  return b - 55
+            default:       return b - 87
+            }
+        }
+
+        var i = 0
+        while i < bytes.count {
+            if bytes[i] == 61 { // '='
+                // soft line break =\r\n
+                if i + 2 < bytes.count, bytes[i+1] == 13, bytes[i+2] == 10 { i += 3; continue }
+                // soft line break =\n
+                if i + 1 < bytes.count, bytes[i+1] == 10 { i += 2; continue }
+                // =XX hex pair
+                if i + 2 < bytes.count, isHex(bytes[i+1]), isHex(bytes[i+2]) {
+                    result.append((hexVal(bytes[i+1]) << 4) | hexVal(bytes[i+2]))
+                    i += 3; continue
+                }
+            }
+            result.append(bytes[i])
+            i += 1
+        }
+        return Data(result)
+    }
+
     // MARK: - Multipart/signed parser
 
     /// Canonical CRLF form, byte-wise.
@@ -442,7 +497,7 @@ nonisolated enum RawMessage {
         let parts = bodyParts(of: data[headersEnd.upperBound...], boundary: boundary)
         guard parts.count == 2 else { return nil }
 
-        // The signature part: skip its headers, keep the armoured block.
+        // The signature part: skip its headers, keep the signature.
         let sigPart = parts[1]
         guard let sepRange = endOfHeaders(in: sigPart) else { return nil }
         // The armoured signature is ASCII; a stray byte makes gpg report the
@@ -455,7 +510,13 @@ nonisolated enum RawMessage {
         // The signed data is the complete first part, headers included. We
         // sign the CRLF canonical form (RFC 3156 §5); stored messages often
         // use LF, so normalise before verifying.
-        return (normalizedToCRLF(parts[0]), Data(sigBody.utf8))
+        //
+        // Only the signature's transfer encoding is undone: the sender signed
+        // the first part as it is sent. A signature that decodes to nothing is
+        // passed on as sent, for gpg to reject.
+        let signature = decodedTransferData(
+            Data(sigBody.utf8), encoding: headerValues("content-transfer-encoding", in: sigPart).first)
+        return (normalizedToCRLF(parts[0]), signature.isEmpty ? Data(sigBody.utf8) : signature)
     }
 
     /// The parts of a multipart body (RFC 2046 §5.1.1). A delimiter is

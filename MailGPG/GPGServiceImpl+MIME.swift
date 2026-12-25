@@ -9,47 +9,9 @@ extension GPGServiceImpl {
 
     // MARK: - RFC 2822 / MIME helpers
 
-    /// Decode a quoted-printable encoded body (RFC 2045) into raw bytes.
-    /// Decoding to Data first preserves multi-byte UTF-8 sequences (e.g. =C3=A9 → é)
-    /// instead of mapping each =XX byte to a separate UnicodeScalar.
-    private func decodeQuotedPrintableData(_ s: String) -> Data {
-        let bytes = Array(s.utf8)
-        var result: [UInt8] = []
-        result.reserveCapacity(bytes.count)
-
-        func isHex(_ b: UInt8) -> Bool {
-            (48...57).contains(b) || (65...70).contains(b) || (97...102).contains(b)
-        }
-        func hexVal(_ b: UInt8) -> UInt8 {
-            switch b {
-            case 48...57:  return b - 48
-            case 65...70:  return b - 55
-            default:       return b - 87
-            }
-        }
-
-        var i = 0
-        while i < bytes.count {
-            if bytes[i] == 61 { // '='
-                // soft line break =\r\n
-                if i + 2 < bytes.count, bytes[i+1] == 13, bytes[i+2] == 10 { i += 3; continue }
-                // soft line break =\n
-                if i + 1 < bytes.count, bytes[i+1] == 10 { i += 2; continue }
-                // =XX hex pair
-                if i + 2 < bytes.count, isHex(bytes[i+1]), isHex(bytes[i+2]) {
-                    result.append((hexVal(bytes[i+1]) << 4) | hexVal(bytes[i+2]))
-                    i += 3; continue
-                }
-            }
-            result.append(bytes[i])
-            i += 1
-        }
-        return Data(result)
-    }
-
     /// Decode a quoted-printable encoded string (RFC 2045) into Unicode text.
     func decodeQuotedPrintable(_ s: String) -> String {
-        let data = decodeQuotedPrintableData(s)
+        let data = RawMessage.decodeQuotedPrintableData(s)
         // Display fallback after the strict decode failed: show the text with
         // replacement characters rather than nothing.
         // swiftlint:disable:next optional_data_string_conversion
@@ -586,7 +548,7 @@ extension GPGServiceImpl {
                     // swiftlint:disable:next optional_data_string_conversion
                     let pgp = String(decoding: body, as: UTF8.self)
                         .trimmingCharacters(in: .whitespacesAndNewlines)
-                    return decodedTransferData(Data(pgp.utf8), encoding: foldedHeaderValue(
+                    return RawMessage.decodedTransferData(Data(pgp.utf8), encoding: foldedHeaderValue(
                         "content-transfer-encoding", in: partHeaders))
                 }
             }
@@ -604,7 +566,7 @@ extension GPGServiceImpl {
         let armorSource = RawMessage.inlineArmorSource(in: data) ?? data
         if let part = RawMessage.pgpMIMECiphertextPart(in: armorSource) {
             let (partHeaders, body) = splitMessage(part)
-            return decodedTransferData(body, encoding: foldedHeaderValue("content-transfer-encoding", in: partHeaders))
+            return RawMessage.decodedTransferData(body, encoding: foldedHeaderValue("content-transfer-encoding", in: partHeaders))
         }
 
         // Fallback: raw search, e.g. for a block in an HTML part
@@ -638,7 +600,7 @@ extension GPGServiceImpl {
         guard let name = fileNameParameter("filename", in: disposition) ?? fileNameParameter("name", in: ct),
               let suffix = [".pgp", ".gpg", ".asc"].first(where: { name.lowercased().hasSuffix($0) })
         else { return [] }
-        let payload = decodedTransferData(bodyData, encoding: foldedHeaderValue("content-transfer-encoding", in: headers))
+        let payload = RawMessage.decodedTransferData(bodyData, encoding: foldedHeaderValue("content-transfer-encoding", in: headers))
         // An .asc file is as often a key or a detached signature.
         if suffix == ".asc", payload.range(of: Data("-----BEGIN PGP MESSAGE-----".utf8)) == nil { return [] }
         if !body.isEmpty, payload.range(of: body) != nil { return [] }
@@ -667,20 +629,6 @@ extension GPGServiceImpl {
         return "Content-Type: \(type); name\(value)" + eol
             + "Content-Disposition: attachment; filename\(value)" + eol
             + "Content-Transfer-Encoding: base64"
-    }
-
-    /// A MIME part body as bytes, decoded according to its Content-Transfer-Encoding.
-    private func decodedTransferData(_ body: Data, encoding: String?) -> Data {
-        switch encoding?.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) {
-        case "base64":
-            return Data(base64Encoded: body, options: .ignoreUnknownCharacters) ?? body
-        case "quoted-printable":
-            // Quoted-printable is ASCII by definition.
-            // swiftlint:disable:next optional_data_string_conversion
-            return decodeQuotedPrintableData(String(decoding: body, as: UTF8.self))
-        default:
-            return body
-        }
     }
 
     /// The decrypted text of an inline block. Many senders encrypt UTF-8

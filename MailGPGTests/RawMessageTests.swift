@@ -200,6 +200,34 @@ final class RawMessageTests: XCTestCase {
                        "-----BEGIN PGP SIGNATURE-----\r\niQ==\r\n-----END PGP SIGNATURE-----")
     }
 
+    private static func signedMessage(signatureHeader: String, signature: String) -> Data {
+        // The signed part is encoded too, and holds what a decoder would change.
+        Data(("Content-Type: multipart/signed; protocol=\"application/pgp-signature\"; boundary=\"b\"\n\n"
+            + "--b\nContent-Type: text/plain\nContent-Transfer-Encoding: quoted-printable\n\n1 =3D 1=\n!\n--b\n"
+            + "Content-Type: application/pgp-signature\n\(signatureHeader)\n\(signature)\n--b--\n").utf8)
+    }
+
+    func testSignedParts_decodesTheSignatureOnly() throws {
+        for (encoding, body) in [("base64", "c2ln\nPQ=="), ("BASE64", "c2lnPQ=="), ("Base64 ", "c2lnPQ=="),
+                                 ("quoted-printable", "si=\ng=3D"), ("QUOTED-PRINTABLE", "sig=3d")] {
+            let message = Self.signedMessage(signatureHeader: "content-transfer-encoding: \(encoding)\n", signature: body)
+            let parts = try XCTUnwrap(RawMessage.signedParts(of: message), encoding)
+            XCTAssertEqual(String(data: parts.signature, encoding: .utf8), "sig=", encoding)
+            XCTAssertEqual(String(data: parts.signed, encoding: .utf8),
+                           "Content-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n1 =3D 1=\r\n!",
+                           encoding)
+        }
+    }
+
+    func testSignedParts_unencodedSignatureIsPassedOnAsSent() throws {
+        for encoding in [nil, "7bit", "8bit", "BINARY"] {
+            let header = encoding.map { "Content-Transfer-Encoding: \($0)\n" } ?? ""
+            let message = Self.signedMessage(signatureHeader: header, signature: "c2lnPQ==\n=3D")
+            let parts = try XCTUnwrap(RawMessage.signedParts(of: message), header)
+            XCTAssertEqual(String(data: parts.signature, encoding: .utf8), "c2lnPQ==\n=3D", header)
+        }
+    }
+
     /// The bytes that are verified must be the part Mail displays. A boundary
     /// taken from another header let a genuine signed part, hidden in the
     /// preamble, vouch for the attacker's text that Mail shows.
