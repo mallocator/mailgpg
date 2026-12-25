@@ -519,36 +519,30 @@ extension GPGServiceImpl {
 
     /// Extract the raw PGP ciphertext from an incoming message so GPG can decrypt it.
     /// Handles both multipart/encrypted (RFC 3156) and inline PGP.
+    ///
+    /// Text is decoded leniently rather than bailing out: a message carrying any
+    /// non-UTF-8 byte anywhere, such as a Latin-1 display name, can still be
+    /// decrypted. The PGP armour is ASCII, so replacement characters elsewhere
+    /// cannot move the block boundaries. The encrypted part of
+    /// multipart/encrypted can be binary, so its bytes stay as they are.
     func extractPGPPayload(from data: Data) -> Data {
-        // Decode leniently rather than bailing out. A message carrying any
-        // non-UTF-8 byte anywhere — a Latin-1 display name is enough — used to
-        // skip extraction entirely and hand the whole raw message to gpg, which
-        // then failed to decrypt something perfectly valid. The PGP armour is
-        // ASCII, so substituting replacement characters elsewhere cannot move
-        // the block boundaries.
-        // swiftlint:disable:next optional_data_string_conversion
-        let str = String(decoding: data, as: UTF8.self)
-
         // ── multipart/encrypted (RFC 3156) ───────────────────────────────────
-        let (headers, _) = splitMessage(data)
+        let (headers, messageBody) = splitMessage(data)
         if let ct = foldedHeaderValue("content-type", in: headers),
            ct.lowercased().contains("multipart/encrypted"),
            let boundary = headerParameters(in: ct)["boundary"] {
-            let delim = "--" + boundary
-            let parts = str.components(separatedBy: delim)
-            // parts: [preamble, version-part, encrypted-part, epilogue]
-            if parts.count >= 3 {
-                // The first blank line, CRLF or LF: the armour's own blank
-                // line after BEGIN is not the end of the part's headers.
-                let encPart = Data(parts[2].utf8)
+            // The version part, then the encrypted part.
+            let parts = RawMessage.bodyParts(of: messageBody, boundary: boundary)
+            if parts.count >= 2 {
+                let encPart = parts[1]
+                // A part without headers starts with the blank line; the
+                // armour's own blank line after BEGIN does not end headers.
+                for blankLine in ["\n", "\r\n"] where encPart.starts(with: Data(blankLine.utf8)) {
+                    return Data(encPart.dropFirst(blankLine.utf8.count))
+                }
                 if RawMessage.endOfHeaders(in: encPart) != nil {
                     let (partHeaders, body) = splitMessage(encPart)
-                    // These bytes came from a String. Trimmed before decoding:
-                    // base64 can hold binary OpenPGP data.
-                    // swiftlint:disable:next optional_data_string_conversion
-                    let pgp = String(decoding: body, as: UTF8.self)
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    return RawMessage.decodedTransferData(Data(pgp.utf8), encoding: foldedHeaderValue(
+                    return RawMessage.decodedTransferData(body, encoding: foldedHeaderValue(
                         "content-transfer-encoding", in: partHeaders))
                 }
             }

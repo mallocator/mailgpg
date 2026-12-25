@@ -262,6 +262,45 @@ final class MIMEHelpersTests: XCTestCase {
         XCTAssert(str.hasPrefix("-----BEGIN PGP MESSAGE-----"), "str=\(str.debugDescription)")
     }
 
+    func testExtractPGPPayload_boundaryTextOutsideDelimiterLines() {
+        // "--BOUND" delimits only on a line of its own in the body.
+        let armor = "-----BEGIN PGP MESSAGE-----\n\nhEwD\n-----END PGP MESSAGE-----"
+        for (subject, preamble) in [("Re: --BOUND", ""), ("Hi", "Parts start with --BOUND here.\n"), ("Hi", "--BOUNDARY\n")] {
+            let msg = "Subject: \(subject)\n" + encryptedHeader + "\n\n" + preamble + versionPart
+                + "--BOUND\nContent-Type: application/octet-stream\n\n\(armor)\n--BOUND--\n"
+            let result = svc.extractPGPPayload(from: Data(msg.utf8))
+            XCTAssertEqual(String(data: result, encoding: .utf8), armor, "subject=\(subject) preamble=\(preamble)")
+        }
+    }
+
+    func testExtractPGPPayload_binaryEncryptedPart() {
+        // Not UTF-8, and white space at both ends that belongs to the data.
+        let ciphertext = Data([0x0A, 0x85, 0x01, 0xFF, 0x0D, 0x0A, 0x00, 0xC3, 0x28, 0xFE, 0x20, 0x0A])
+        for eol in ["\n", "\r\n"] {
+            for encoding in ["binary", "8bit"] {
+                let head = encryptedHeader + "\n\n" + versionPart
+                    + "--BOUND\nContent-Type: application/octet-stream\nContent-Transfer-Encoding: \(encoding)\n\n"
+                let msg = Data(head.replacingOccurrences(of: "\n", with: eol).utf8) + ciphertext
+                    + Data("\(eol)--BOUND--\(eol)".utf8)
+                XCTAssertEqual(Array(svc.extractPGPPayload(from: msg)), Array(ciphertext), "\(encoding) \(eol.debugDescription)")
+            }
+        }
+    }
+
+    func testExtractPGPPayload_encryptedPartWithoutHeaders() {
+        // The blank line comes first; the armour's own one ends no headers.
+        let armor = "-----BEGIN PGP MESSAGE-----\n\nhEwD\n-----END PGP MESSAGE-----"
+        let lf = encryptedHeader + "\n\n" + versionPart + "--BOUND\n\n\(armor)\n--BOUND--\n"
+        for msg in [lf, lf.replacingOccurrences(of: "\n", with: "\r\n")] {
+            let result = String(data: svc.extractPGPPayload(from: Data(msg.utf8)), encoding: .utf8)
+            XCTAssertEqual(result?.replacingOccurrences(of: "\r\n", with: "\n"), armor)
+        }
+    }
+
+    private let encryptedHeader =
+        "Content-Type: multipart/encrypted; protocol=\"application/pgp-encrypted\"; boundary=\"BOUND\""
+    private let versionPart = "--BOUND\nContent-Type: application/pgp-encrypted\n\nVersion: 1\n\n"
+
     func testExtractPGPPayload_inlinePGP() {
         let msg = "From: alice@example.com\n\n-----BEGIN PGP MESSAGE-----\nhEwD\n-----END PGP MESSAGE-----\n"
         let result = svc.extractPGPPayload(from: msg.data(using: .utf8)!)

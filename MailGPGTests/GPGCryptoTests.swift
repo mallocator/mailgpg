@@ -265,6 +265,20 @@ final class GPGCryptoTests: XCTestCase {
         guard case .encrypted = status else { return XCTFail("Expected .encrypted, got \(status)") }
     }
 
+    func testDecryptPGPMIME_binaryEncryptedPart() throws {
+        let (ciphertext, stderr, code) = try homedir.run(
+            ["--trust-model", "always", "--encrypt", "--recipient", homedir.fingerprint],
+            input: Data("Content-Type: text/plain\n\nHello, MailGPG!".utf8))
+        XCTAssertEqual(code, 0, "gpg encrypt failed: \(stderr)")
+        let head = "Subject: Re: --BOUND\nContent-Type: multipart/encrypted; "
+            + "protocol=\"application/pgp-encrypted\"; boundary=\"BOUND\"\n\n"
+            + "--BOUND\nContent-Type: application/pgp-encrypted\n\nVersion: 1\n\n"
+            + "--BOUND\nContent-Type: application/octet-stream\nContent-Transfer-Encoding: binary\n\n"
+        let (plain, status) = try decrypt(Data(head.utf8) + ciphertext + Data("\n--BOUND--\n".utf8))
+        XCTAssertTrue(String(data: plain, encoding: .utf8)?.contains("Hello, MailGPG!") == true)
+        guard case .encrypted = status else { return XCTFail("Expected .encrypted, got \(status)") }
+    }
+
     /// Text around an inline block is neither encrypted nor signed, yet it
     /// shared the block's lock and signer in Mail: anyone could wrap a
     /// ciphertext Alice once sent in their own words. Only the decrypted text
