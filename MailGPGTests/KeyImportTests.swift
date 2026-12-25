@@ -152,7 +152,7 @@ final class KeyImportTests: XCTestCase {
             let shown = try preview(data)
             XCTAssertEqual(shown.key.fingerprint, carol)
             XCTAssertEqual(shown.key.name, "Carol Example")
-            XCTAssertEqual(Set(shown.addresses), ["Carol@example.net", "carol@work.example"])
+            XCTAssertEqual(Set(shown.key.addresses), ["Carol@example.net", "carol@work.example"])
             XCTAssertNotNil(shown.key.expiresAt)
             XCTAssertFalse(shown.isUpdate)
             XCTAssertEqual(shown.otherKeys, [])
@@ -172,7 +172,7 @@ final class KeyImportTests: XCTestCase {
         let carol = try makeKey("Carol <carol@example.net>")
         let uid = Data("Eve <eve@example.org>".utf8)
         let forged = try export(carol) + Data([0xB4, UInt8(uid.count)]) + uid
-        XCTAssertEqual(try preview(forged).addresses, ["carol@example.net"])
+        XCTAssertEqual(try preview(forged).key.addresses, ["carol@example.net"])
         try importKey(forged, carol)
         XCTAssertEqual(try publicKeys().first { $0.fingerprint == carol }?.emails, ["carol@example.net"])
     }
@@ -182,7 +182,7 @@ final class KeyImportTests: XCTestCase {
         let data = try export(carol)
         Thread.sleep(forTimeInterval: 2.1)
         let shown = try preview(data)
-        XCTAssertEqual(shown.addresses, ["carol@example.net"])
+        XCTAssertEqual(shown.key.addresses, ["carol@example.net"])
         XCTAssertFalse(shown.key.isUsable())
     }
 

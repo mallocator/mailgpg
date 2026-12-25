@@ -10,9 +10,6 @@ struct KeyImportPreview: Codable, Equatable {
     }
 
     let key: KeyInfo
-    /// Every address on the key, as written. `KeyInfo.emails` leaves out those
-    /// of an expired key and those that can't be matched.
-    let addresses: [String]
     /// Whether the keyring already holds this key: importing then updates it.
     let isUpdate: Bool
     /// Different keys you already have for the same addresses.

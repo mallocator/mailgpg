@@ -17,6 +17,10 @@ struct KeyInfo: Codable, Identifiable, Equatable {
     /// The address shown for this key — the first user ID GPG lists.
     let email: String
 
+    /// Every address on the key, as written: what verifying it vouches for.
+    /// `emails` leaves out those of an expired key and those that can't be
+    /// matched. Revoked ones are in here only when the key has no others.
+    var addresses: [String] = []
 
     /// Human-readable name from the key's User ID packet.
     let name: String

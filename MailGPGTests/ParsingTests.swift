@@ -516,6 +516,24 @@ final class ParsingTests: XCTestCase {
         XCTAssertFalse(key.emails.contains("colon@example.com"))
     }
 
+    /// `addresses` is what the key page shows before you vouch for the key, so it also holds what `emails` leaves out.
+    func testParseColonOutput_addressesHoldEveryAddressAsWritten() throws {
+        func addresses(_ uids: [(validity: String, uid: String)]) throws -> [String] {
+            let lines = uids.map { "uid:\($0.validity)::::1600000000::HASH::\($0.uid)::::::::::0:" }
+            let output = (["pub:-:255:22:AAAABBBBCCCCDDDD:1600000000:::-:::scSC::::::23::0:",
+                           "fpr:::::::::AAAABBBBCCCCDDDDAAAABBBBCCCCDDDDAAAABBBB:"] + lines).joined(separator: "\n")
+            return try XCTUnwrap(svc.parseColonOutput(output, wantSecretKeys: false).first).addresses
+        }
+        XCTAssertEqual(try addresses([("-", "Mallory <Mallory@example.com>"), ("-", "Bob <bob@example.com>"),
+                                      ("-", "M <Mallory@example.com>"), ("r", "Old <old@example.com>"),
+                                      ("-", "J <j\u{FFFD}rgen@example.com>"), ("-", "No address")]),
+                       ["Mallory@example.com", "bob@example.com", "j\u{FFFD}rgen@example.com"])
+        XCTAssertEqual(try addresses([("e", "A <a@example.com>"), ("e", "B <b@example.com>")]),
+                       ["a@example.com", "b@example.com"], "An expired key")
+        XCTAssertEqual(try addresses([("r", "A <a@example.com>")]), ["a@example.com"], "Nothing else to show")
+        XCTAssertEqual(try addresses([("-", "No address")]), [])
+    }
+
     func testUnescapeColonField_decodesEscapedColon() {
         XCTAssertEqual(svc.unescapeColonField("Alice\\x3a The Boss"), "Alice: The Boss")
         XCTAssertEqual(svc.unescapeColonField("back\\x5cslash"), "back\\slash")

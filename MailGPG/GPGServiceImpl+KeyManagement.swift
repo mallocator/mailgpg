@@ -347,18 +347,18 @@ extension GPGServiceImpl {
 
     func previewKey(keyData: Data, reply: @escaping (Data?, Error?) -> Void) {
         do {
-            let (key, addresses) = try singlePublicKey(in: keyData)
+            let key = try singlePublicKey(in: keyData)
             let known = try listKeys(["--list-keys"], secret: false)
             let others = known.filter { $0.fingerprint != key.fingerprint }.flatMap { other in
                 // `emails` is empty once every user ID expired or was revoked; `email` still names one.
-                addresses.filter { address in
+                key.addresses.filter { address in
                     !address.contains("\u{FFFD}")
                         && (other.emails + [other.email.lowercased()]).contains(address.lowercased())
                 }
                 .map { KeyImportPreview.OtherKey(keyID: other.keyID, address: $0) }
             }
             reply(try xpcEncode(KeyImportPreview(
-                key: key, addresses: addresses,
+                key: key,
                 isUpdate: known.contains { $0.fingerprint == key.fingerprint },
                 otherKeys: others)), nil)
         } catch {
@@ -368,7 +368,7 @@ extension GPGServiceImpl {
 
     func importKey(keyData: Data, fingerprint: String, reply: @escaping (Data?, Error?) -> Void) {
         do {
-            guard try singlePublicKey(in: keyData).key.fingerprint == fingerprint else {
+            guard try singlePublicKey(in: keyData).fingerprint == fingerprint else {
                 throw GPGXPCError.make(.gpgFailed, message: "This is not the key that was shown.")
             }
             importKeys(keyData: keyData) { key, _, error in reply(key, error) }
@@ -377,9 +377,9 @@ extension GPGServiceImpl {
         }
     }
 
-    /// The one public key in `keyData` and every address on it, as gpg would
-    /// import them: gpg leaves out user IDs the key didn't sign itself.
-    private func singlePublicKey(in keyData: Data) throws -> (key: KeyInfo, addresses: [String]) {
+    /// The one public key in `keyData`, with the addresses gpg would import:
+    /// it leaves out user IDs the key didn't sign itself.
+    private func singlePublicKey(in keyData: Data) throws -> KeyInfo {
         let (out, _, _) = try gpg(
             ["--batch", "--show-keys", "--with-colons", "--fixed-list-mode"], input: keyData)
         let listing = String(gpgOutput: out)
@@ -387,14 +387,7 @@ extension GPGServiceImpl {
         guard let key = parseColonOutput(listing, wantSecretKeys: false).first else {
             throw GPGXPCError.make(.noKey, message: "The key has no user ID")
         }
-        var addresses: [String] = []
-        for line in listing.components(separatedBy: "\n") {
-            let fields = line.components(separatedBy: ":")
-            guard fields[0] == "uid", fields.count > 9, key.isRevoked || fields[1] != "r" else { continue }
-            let address = parseUID(unescapeColonField(fields[9])).email
-            if !address.isEmpty, !addresses.contains(address) { addresses.append(address) }
-        }
-        return (key, addresses)
+        return key
     }
 
     /// Export a public key in binary form for Autocrypt `keydata`.

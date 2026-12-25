@@ -42,7 +42,7 @@ extension GPGServiceImpl {
         var created     = ""
         var capabilities = ""  // field[11]: capitals are what the whole key can still do, `D` a disabled key
         var signingParts: [KeyInfo.Signing] = []  // one for each part made for signing
-        var uids: [(name: String, email: String, revoked: Bool, validity: TrustLevel)] = []
+        var uids: [(name: String, email: String, revoked: Bool, expired: Bool, validity: TrustLevel)] = []
         // Issuers of your own certifications on each user ID, by index in `uids`.
         var localSigners: [Int: Set<String>] = [:]
         var inUID = false     // sig records certify the uid above them, not a subkey
@@ -72,7 +72,13 @@ extension GPGServiceImpl {
 
         func flush() {
             guard inKey, !fingerprint.isEmpty, !uids.isEmpty else { return }
-            let live = uids.filter { !$0.revoked }
+            let live = uids.filter { !$0.revoked && !$0.expired }
+            let unrevoked = uids.filter { !$0.revoked }
+            var addresses: [String] = []
+            for uid in unrevoked.isEmpty ? uids : unrevoked
+            where !uid.email.isEmpty && !addresses.contains(uid.email) {
+                addresses.append(uid.email)
+            }
             // Display the first listed user ID even if every one is revoked, so
             // the key is still recognisable in the key list.
             let display = live.first ?? uids[0]
@@ -86,6 +92,7 @@ extension GPGServiceImpl {
                 fingerprint: fingerprint,
                 keyID:       fingerprint.count >= 8 ? String(fingerprint.suffix(8)) : keyID,
                 email:       display.email,
+                addresses:   addresses,
                 name:        display.name,
                 // As owner trust `-` means no value set, as validity not verified.
                 trustLevel:  ownertrust == "-" ? .unknown : level(ownertrust),
@@ -103,7 +110,7 @@ extension GPGServiceImpl {
                 signing:     !wantSecretKeys || signingParts.contains(.available) ? .available
                     : !signingParts.isEmpty && signingParts.allSatisfy { $0 == .expired } ? .expired : .missing,
                 locallyVerified: Set(uids.indices
-                    .filter { !uids[$0].revoked && localSigners[$0]?.isEmpty == false }
+                    .filter { !uids[$0].revoked && !uids[$0].expired && localSigners[$0]?.isEmpty == false }
                     .compactMap { matchable(uids[$0].email) })
             ))
         }
@@ -147,7 +154,8 @@ extension GPGServiceImpl {
                 let (name, email) = parseUID(unescapeColonField(f.count > 9 ? f[9] : ""))
                 uids.append((name: name,
                              email: email,
-                             revoked: uidValidity == "r" || uidValidity == "e",
+                             revoked: uidValidity == "r",
+                             expired: uidValidity == "e",
                              validity: level(uidValidity)))
                 inUID = true
 

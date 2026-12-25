@@ -20,12 +20,7 @@ struct ImportKeyView: View {
             List {
                 Section("Identity") {
                     LabeledContent("Name", value: key.name.isEmpty ? "—" : key.name)
-                    LabeledContent(preview.addresses.count > 1 ? "Addresses" : "Address") {
-                        VStack(alignment: .trailing) {
-                            if preview.addresses.isEmpty { Text("—") }
-                            ForEach(preview.addresses, id: \.self) { Text($0) }
-                        }
-                    }
+                    AddressRow(addresses: key.addresses, single: "Address")
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Fingerprint")
                         Text(key.formattedFingerprint)
@@ -88,6 +83,21 @@ struct ImportKeyView: View {
             .font(.caption)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Every address on a key. `single` is the label for a key with one address or none.
+struct AddressRow: View {
+    let addresses: [String]
+    let single: String
+
+    var body: some View {
+        LabeledContent(addresses.count > 1 ? "Addresses" : single) {
+            VStack(alignment: .trailing) {
+                if addresses.isEmpty { Text("—") }
+                ForEach(addresses, id: \.self) { Text($0) }
+            }
+        }
     }
 }
 

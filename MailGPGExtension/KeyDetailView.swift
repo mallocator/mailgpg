@@ -35,7 +35,7 @@ struct KeyDetailView: View {
 
             Section("Identity") {
                 LabeledContent("Name", value: key.name.isEmpty ? "—" : key.name)
-                LabeledContent("Email", value: key.email.isEmpty ? "—" : key.email)
+                AddressRow(addresses: key.addresses, single: "Email")
                 LabeledContent("Key ID", value: key.keyID)
                 LabeledContent("Fingerprint") {
                     Text(key.formattedFingerprint)

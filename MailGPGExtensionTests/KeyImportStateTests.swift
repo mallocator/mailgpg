@@ -30,10 +30,11 @@ final class KeyImportStateTests: XCTestCase {
         })
 
     private static let preview = KeyImportPreview(
-        key: KeyInfo(fingerprint: "AAAA", keyID: "AAAA", email: "carol@example.net", name: "Carol",
+        key: KeyInfo(fingerprint: "AAAA", keyID: "AAAA", email: "carol@example.net",
+                     addresses: ["carol@example.net"], name: "Carol",
                      trustLevel: .unknown, validity: .unknown, hasSecretKey: false, expiresAt: nil,
                      createdAt: nil, isRevoked: false),
-        addresses: ["carol@example.net"], isUpdate: false, otherKeys: [])
+        isUpdate: false, otherKeys: [])
 
     private func pasteboard(_ objects: [NSPasteboardWriting]) -> NSPasteboard {
         let pasteboard = NSPasteboard.withUniqueName()
