@@ -102,17 +102,47 @@ final class KeyManagementViewTests: XCTestCase {
 
     func testSearchWithoutHitsKeepsTheSearchScreen() async throws {
         publicKeys = [key("alice")]
+        try await openPublicKeys(showing: "alice@example.com")
+        try search("nobody")
+        _ = try await element("No Results")
+        XCTAssertFalse(tree().contains { $0.says("No Public Keys") })
+    }
+
+    func testSearchFindsAKeyByNameAndAnyOfItsAddresses() async throws {
+        let live = KeyInfo(fingerprint: "live", keyID: "AB12AB12", email: "carol@example.com",
+                           addresses: ["carol@example.com", "Expired@example.org"], name: "Caroline",
+                           trustLevel: .unknown, validity: .unknown, hasSecretKey: false, expiresAt: nil,
+                           createdAt: nil, isRevoked: false, emails: ["carol@example.com"],
+                           revokedAddresses: ["Revoked@example.org"])
+        publicKeys = [key("alice", expired: true), key("bob", revoked: true), live, key("other")]
+        for (text, found) in [("Alice@example", "alice@example.com"), ("bob@example", "bob@example.com"),
+                              ("expired@example", "carol@example.com"), ("revoked@example", "carol@example.com"),
+                              ("carol@", "carol@example.com"), ("caroline", "carol@example.com")] {
+            try await openPublicKeys(showing: "other@example.com")
+            try search(text)
+            for _ in 0..<100 where tree().contains(where: { $0.says("other@example.com") }) {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            let shown = tree()
+            XCTAssertFalse(shown.contains { $0.says("other@example.com") }, "\(text) was not searched for")
+            XCTAssertTrue(shown.contains { $0.says(found) }, "\(text) in \(shown.map(\.description))")
+            window?.close()
+        }
+    }
+
+    private func openPublicKeys(showing address: String) async throws {
         open()
         let tab = try await element("All Public Keys")
         _ = tab.press()
-        _ = try await element("alice@example.com")
+        _ = try await element(address)
+    }
+
+    private func search(_ text: String) throws {
         let search = try XCTUnwrap(window?.toolbar?.items.compactMap { $0 as? NSSearchToolbarItem }.first)
         search.beginSearchInteraction()
-        search.searchField.stringValue = "nobody"
+        search.searchField.stringValue = text
         NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: search.searchField)
         search.searchField.sendAction(search.searchField.action, to: search.searchField.target)
-        _ = try await element("No Results")
-        XCTAssertFalse(tree().contains { $0.says("No Public Keys") })
     }
 }
 

@@ -57,6 +57,10 @@ struct KeyInfo: Codable, Identifiable, Equatable {
     /// their own key looked like they had no key.
     var emails: [String] = []
 
+    /// The revoked addresses, as written. Only the search in Manage Keys uses
+    /// them, so a key can be found by an address its owner retired.
+    var revokedAddresses: [String] = []
+
     /// Calculated validity of the user ID carrying each address in `emails`.
     ///
     /// Each user ID is certified on its own. A key lsigned for one address

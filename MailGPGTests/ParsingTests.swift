@@ -514,6 +514,8 @@ final class ParsingTests: XCTestCase {
             return XCTFail("Expected one key")
         }
         XCTAssertFalse(key.emails.contains("colon@example.com"))
+        XCTAssertFalse(key.addresses.contains("colon@example.com"))
+        XCTAssertEqual(key.revokedAddresses, ["colon@example.com"], "Manage Keys still finds the key by it")
     }
 
     /// `addresses` is what the key page shows before you vouch for the key, so it also holds what `emails` leaves out.

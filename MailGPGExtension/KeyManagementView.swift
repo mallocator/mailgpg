@@ -178,9 +178,9 @@ private struct PublicKeysTab: View {
     private var filteredKeys: [KeyInfo] {
         if searchText.isEmpty { return keys }
         let q = searchText.lowercased()
-        return keys.filter {
-            $0.emails.contains(where: { $0.contains(q) }) ||
-            $0.name.lowercased().contains(q)
+        // `emails` holds only the usable addresses: none for an expired or revoked key.
+        return keys.filter { key in
+            ([key.name, key.email] + key.addresses + key.revokedAddresses).contains { $0.lowercased().contains(q) }
         }
     }
 

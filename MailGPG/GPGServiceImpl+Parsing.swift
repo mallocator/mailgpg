@@ -105,6 +105,7 @@ extension GPGServiceImpl {
                 // and encrypting to it or accepting a signature from it should
                 // not keep working because the key as a whole is still valid.
                 emails:      live.compactMap { matchable($0.email) },
+                revokedAddresses: uids.filter { $0.revoked && !$0.email.isEmpty }.map(\.email),
                 addressValidity: addressValidity,
                 canEncrypt:  capabilities.contains("E") && !capabilities.contains("D"),
                 signing:     !wantSecretKeys || signingParts.contains(.available) ? .available
