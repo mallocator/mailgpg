@@ -224,11 +224,13 @@ nonisolated enum RawMessage {
     }
 
     /// Whether nothing in the message can be read without decrypting it: it is
-    /// multipart/encrypted, or holds one encrypted part, as PGP/MIME or as text
-    /// that is only the armoured block, and otherwise only blank text. Mail that
-    /// quotes a block, or has anything else in it, is not.
+    /// multipart/encrypted, alone or as the signed part of multipart/signed, or
+    /// holds one encrypted part, as PGP/MIME or as text that is only the
+    /// armoured block, and otherwise only blank text. Mail that quotes a block,
+    /// or has anything else in it, is not.
     static func holdsOnlyCiphertext(_ data: Data) -> Bool {
-        isMIMEEncrypted(data) || isOnlyCiphertext(data)
+        isMIMEEncrypted(data) || signedParts(of: data).map { isMIMEEncrypted($0.signed) } == true
+            || isOnlyCiphertext(data)
     }
 
     private static func isOnlyCiphertext(_ entity: Data, depth: Int = 0) -> Bool {

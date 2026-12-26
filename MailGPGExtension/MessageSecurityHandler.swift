@@ -47,7 +47,7 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
     /// GPG decrypt of the same 17 MB message instead of starting one each.
     /// A caller waits at most 60 s, room for a passphrase prompt; `DecodeCache`
     /// explains that bound and the 24-entry one.
-    let decodeCache = DecodeCache<MEDecodedMessage>(limit: 24, timeout: 60)
+    let decodeCache: DecodeCache<MEDecodedMessage>
 
     /// Serializes access to `encodeCache`.
     private let cacheLock = NSLock()
@@ -93,7 +93,8 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
     private let drafts: DraftEncryption
     private let helper: Helper
 
-    init(drafts: DraftEncryption = DraftEncryption(), helper: Helper = Helper()) {
+    init(drafts: DraftEncryption = DraftEncryption(), helper: Helper = Helper(), decodeTimeout: TimeInterval = 60) {
+        decodeCache = DecodeCache(limit: 24, timeout: decodeTimeout)
         self.drafts = drafts
         self.helper = helper
         super.init()
@@ -587,8 +588,7 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
             // up every message behind it. The decode carries on, and its result
             // is cached for the next look.
             log.error("decodedMessage: timed out, the decode continues")
-            return content.isEncrypted
-                ? Self.undecrypted(data, reason: IncomingMessage.decryptionPendingReason) : nil
+            return Self.undecrypted(data, reason: IncomingMessage.decryptionPendingReason)
         } catch {
             Self.logNSError(error as NSError, prefix: "decodedMessage: decrypt error")
             return Self.undecrypted(data, reason: IncomingMessage.failureReason(error))
@@ -599,15 +599,16 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
     private nonisolated static func decode(_ data: Data, isEncrypted: Bool,
                                            helper: Helper) async throws -> MEDecodedMessage? {
         let (message, status) = isEncrypted
-            ? try await decrypt(data, helper: helper) : await verify(data, helper: helper)
+            ? try await decrypt(data, helper: helper) : try await verify(data, helper: helper)
         if case .signatureUnchecked = status { throw Unchecked(message: message) }
         return message
     }
 
-    /// An encrypted message that could not be decrypted: the reason in place
-    /// of the ciphertext. Returned but never cached, so opening the message
-    /// again tries again, e.g. after a cancelled passphrase prompt. Nil, so Mail
-    /// shows the message as it is, when it has anything readable besides.
+    /// An encrypted message, also one signed on the outside, that could not be
+    /// decrypted: the reason in place of the ciphertext. Returned but never
+    /// cached, so opening the message again tries again, e.g. after a cancelled
+    /// passphrase prompt. Nil, so Mail shows the message as it is, when it has
+    /// anything readable besides or, like signed text, was never encrypted.
     nonisolated static func undecrypted(_ data: Data, reason: String) -> MEDecodedMessage? {
         guard RawMessage.holdsOnlyCiphertext(data) else { return nil }
         return makeDecodedMessage(data: IncomingMessage.undecryptedMessage(data, reason: reason),
@@ -616,8 +617,9 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
 
     /// Signed: extract the signed data and detached signature, then call
     /// gpg --verify to check the signature. When the signed entity is itself
-    /// multipart/encrypted, it is decrypted too.
-    private nonisolated static func verify(_ data: Data, helper: Helper) async -> (MEDecodedMessage?, SecurityStatus) {
+    /// multipart/encrypted, it is decrypted too; throws when that fails.
+    private nonisolated static func verify(_ data: Data,
+                                           helper: Helper) async throws -> (MEDecodedMessage?, SecurityStatus) {
         guard let (signedData, signatureData) = RawMessage.signedParts(of: data) else {
             log.error("decodedMessage: could not extract signed parts from multipart/signed")
             return (nil, .plain)
@@ -627,11 +629,12 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
         log.debug("decodedMessage: verify completed")
 
         // Encrypted inside signed: the signature covers the ciphertext, and
-        // the message is the plaintext. When decryption fails, the signed
-        // message is shown as it is.
-        if RawMessage.isMIMEEncrypted(signedData),
-           let (plaintext, decryptStatus) = try? await helper.decrypt(
-               RawMessage.replacingBody(of: data, with: signedData)) {
+        // the message is the plaintext. When decryption fails, the error goes
+        // to `decodedMessage`, which shows the reason whatever the signature
+        // says: without the plaintext there is nothing it vouches for.
+        if RawMessage.isMIMEEncrypted(signedData) {
+            let (plaintext, decryptStatus) = try await helper.decrypt(
+                RawMessage.replacingBody(of: data, with: signedData))
             log.debug("decodedMessage: decrypted the encrypted entity inside the signature")
             let combined = SecurityStatus.nested(decryption: decryptStatus, signature: rawStatus)
             let status = IncomingMessage.checkSignerMatchesSender(combined, messageData: data)

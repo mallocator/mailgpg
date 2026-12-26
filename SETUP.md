@@ -455,7 +455,9 @@ decrypted shows "MailGPG could not decrypt this message." and the reason: no
 secret key (with the key IDs it was encrypted for), damaged data, a cancelled
 prompt, a wrong passphrase, a key GnuPG could not use, a message that unpacks to
 over 256 MB with its attachments (`GPGServiceImpl.decryptedSizeLimit`), GnuPG
-still running after 60 s, GnuPG not found, or the helper not running. The stored message is unchanged. The reason is never cached, so
+still running after 60 s, GnuPG not found, or the helper not running. Mail that was
+encrypted first and then signed on the outside shows it too, whatever its
+signature says. The stored message is unchanged. The reason is never cached, so
 opening the message again tries again. Mail asks for a message about twice per
 opening, so a prompt you cancel comes up a second time.
 
