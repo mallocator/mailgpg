@@ -229,7 +229,7 @@ final class HandlerIsolationTests: XCTestCase {
             defer { ComposeStateStore.shared.remove(session.sessionID) }
             _ = await handler.annotateAddressesForSession(session)
             XCTAssertEqual(state.recipientKeyStatus, ["bob@mgp146.invalid": .lookupFailed(reason)])
-            XCTAssertEqual(state.encryptionProblem, reason)
+            XCTAssertEqual(state.encryption, .unavailable(reason))
         }
 
         handler.lookupKey = { _ in nil }
@@ -238,7 +238,7 @@ final class HandlerIsolationTests: XCTestCase {
         defer { ComposeStateStore.shared.remove(session.sessionID) }
         _ = await handler.annotateAddressesForSession(session)
         XCTAssertEqual(state.recipientKeyStatus, ["bob@mgp146.invalid": .notFound])
-        XCTAssertEqual(state.encryptionProblem, "Some recipients have no usable key.")
+        XCTAssertEqual(state.encryption, .unavailable("Some recipients have no usable key."))
     }
 
     /// Looks up bob@mgp146.invalid with encryption off, among `keys`, with

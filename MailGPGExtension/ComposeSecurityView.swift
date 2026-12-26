@@ -104,18 +104,27 @@ final class ComposeSessionState: ObservableObject, @unchecked Sendable {
     @MainActor private(set) lazy var keyImport = KeyImport()
 
     /// Encryption is only possible when every recipient has a known public key.
-    var canEncrypt: Bool {
-        !recipientKeyStatus.isEmpty &&
-        recipientKeyStatus.values.allSatisfy { $0 == .found }
-    }
-
-    /// Why encryption is unavailable. A failed lookup comes first: it says nothing about the keys.
-    var encryptionProblem: String {
+    var encryption: EncryptionStatus {
+        // A failed lookup comes first: it says nothing about the keys.
         for (_, status) in recipientKeyStatus.sorted(by: { $0.key < $1.key }) {
-            if case .lookupFailed(let reason) = status { return reason }
+            if case .lookupFailed(let reason) = status { return .unavailable(reason) }
         }
-        return "Some recipients have no usable key."
+        let statuses = recipientKeyStatus.values
+        if statuses.isEmpty { return .noRecipients }
+        if statuses.allSatisfy({ $0 == .found }) { return .available }
+        if statuses.allSatisfy({ $0 == .found || $0 == .loading }) { return .checking }
+        return .unavailable("Some recipients have no usable key.")
     }
+}
+
+/// What the panel says about encrypting to the recipients.
+enum EncryptionStatus: Equatable {
+    case noRecipients
+    /// A lookup still runs, and no recipient has a problem so far.
+    case checking
+    case available
+    /// With the reason shown to the user.
+    case unavailable(String)
 }
 
 // MARK: - View
@@ -170,25 +179,7 @@ struct ComposeSecurityView: View {
 
                 // Status indicators
                 SigningRow(status: state.signing)
-
-                HStack(spacing: 10) {
-                    Image(systemName: state.canEncrypt ? "lock.fill" : "lock.open")
-                        .foregroundStyle(state.canEncrypt ? .green : .secondary)
-                        .frame(width: 20, alignment: .center)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(state.canEncrypt ? "Encryption available" : "Encryption unavailable")
-                            .font(.callout)
-                        if !state.canEncrypt && !state.recipientKeyStatus.isEmpty {
-                            Text(state.encryptionProblem)
-                                .font(.caption2)
-                                .foregroundStyle(.orange)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    Spacer()
-                    Image(systemName: state.canEncrypt ? "checkmark.circle.fill" : "xmark.circle.fill")
-                        .foregroundStyle(state.canEncrypt ? .green : .orange)
-                }
+                EncryptionRow(status: state.encryption)
 
                 Text("Use Mail's toolbar buttons to sign or encrypt.")
                     .font(.caption2)
@@ -285,23 +276,62 @@ private struct SigningRow: View {
     let status: SigningStatus
 
     var body: some View {
+        switch status {
+        case .checking:
+            StatusRow(icon: "signature", title: "Checking signing…", mark: .checking)
+        case .available:
+            StatusRow(icon: "signature", iconColor: .blue, title: "Signing available", mark: .available)
+        case .unavailable(let reason):
+            // A long address may wrap after "@" and "."; otherwise it gets a hyphen that isn't in it.
+            StatusRow(icon: "signature", title: "Signing unavailable",
+                      reason: reason.replacing(/[@.]/) { "\($0.output)\u{200B}" }, mark: .unavailable)
+        }
+    }
+}
+
+private struct EncryptionRow: View {
+    let status: EncryptionStatus
+
+    var body: some View {
+        switch status {
+        case .noRecipients:
+            StatusRow(icon: "lock.open", title: "Encryption unavailable", mark: .unavailable)
+        case .checking:
+            StatusRow(icon: "lock.open", title: "Checking encryption…", mark: .checking)
+        case .available:
+            StatusRow(icon: "lock.fill", iconColor: .green, title: "Encryption available", mark: .available)
+        case .unavailable(let reason):
+            StatusRow(icon: "lock.open", title: "Encryption unavailable", reason: reason, mark: .unavailable)
+        }
+    }
+}
+
+private struct StatusRow: View {
+    enum Mark { case checking, available, unavailable }
+
+    let icon: String
+    var iconColor = Color.secondary
+    let title: String
+    var reason: String?
+    let mark: Mark
+
+    var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: "signature")
-                .foregroundStyle(status == .available ? .blue : .secondary)
+            Image(systemName: icon)
+                .foregroundStyle(iconColor)
                 .frame(width: 20, alignment: .center)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
                     .font(.callout)
-                if case .unavailable(let reason) = status {
-                    // A long address may wrap after "@" and "."; otherwise it gets a hyphen that isn't in it.
-                    Text(reason.replacing(/[@.]/) { "\($0.output)\u{200B}" })
+                if let reason {
+                    Text(reason)
                         .font(.caption2)
                         .foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer()
-            switch status {
+            switch mark {
             case .checking:
                 ProgressView()
                     .controlSize(.mini)
@@ -312,14 +342,6 @@ private struct SigningRow: View {
                 Image(systemName: "xmark.circle.fill")
                     .foregroundStyle(.orange)
             }
-        }
-    }
-
-    private var title: String {
-        switch status {
-        case .checking: "Checking signing…"
-        case .available: "Signing available"
-        case .unavailable: "Signing unavailable"
         }
     }
 }
@@ -485,6 +507,15 @@ private struct RecipientRow: View {
     state.recipientKeyStatus = [
         "alice@example.com": .found,
         "carol@example.com": .notFound,
+    ]
+    return ComposeSecurityView(state: state, sender: { "me@example.com" })
+}
+
+#Preview("Looking up a key") {
+    let state = ComposeSessionState()
+    state.recipientKeyStatus = [
+        "alice@example.com": .found,
+        "bob@example.com": .loading,
     ]
     return ComposeSecurityView(state: state, sender: { "me@example.com" })
 }
