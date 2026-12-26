@@ -218,10 +218,36 @@ final class KeyringFailureTests: XCTestCase {
         // Without its secret half your key can't sign.
         try FileManager.default.removeItem(atPath: homedir.path + "/private-keys-v1.d")
 
-        let message = try XCTUnwrap(lsign(bob.fingerprint)).localizedDescription
-        XCTAssertTrue(message.contains("gpg lsign-key failed"), message)
+        XCTAssertEqual(lsign(bob.fingerprint)?.localizedDescription, "You have no secret key that can sign. "
+            + "To verify someone's key, you need a key of your own that is not expired or revoked.")
         XCTAssertEqual(try bobInKeyring()?.locallyVerified, [bobsAddress])
+    }
+
+    func testUnknownVerificationFailureShowsGpgsWords() throws {
+        let message = try XCTUnwrap(verificationFailure(answering: nil))
+        XCTAssertTrue(message.hasPrefix("gpg lsign-key failed: gpg: "), message)
         XCTAssertNotNil(lsign(String(repeating: "0", count: 40)), "A key that is not here")
+    }
+
+    /// The error of verifying Bob's key with a key of your own whose prompt gets
+    /// `answer`, or has no pinentry.
+    private func verificationFailure(answering answer: String?) throws -> String? {
+        let bob = try addBobsKey()
+        try write("default-key \(try homedir.addProtectedKey())\n", to: "gpg.conf")
+        try homedir.usePinentry(answering: answer)
+        let error = lsign(bob.fingerprint)
+        XCTAssertEqual(try bobInKeyring()?.isVerified, false)
+        return error?.localizedDescription
+    }
+
+    func testVerifyingWithAClosedPrompt() throws {
+        XCTAssertEqual(try verificationFailure(answering: TempGPGHomedir.promptClosed),
+                       "The passphrase prompt was cancelled. Verify the key again to be asked again.")
+    }
+
+    func testVerifyingWithAWrongPassphrase() throws {
+        XCTAssertEqual(try verificationFailure(answering: TempGPGHomedir.wrongPassphrase),
+                       "The passphrase was wrong. Verify the key again to be asked again.")
     }
 
     /// gpg signs nothing on an expired key and still exits 0.

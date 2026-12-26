@@ -145,6 +145,22 @@ final class TempGPGHomedir {
         p.waitUntilExit()
     }
 
+    // MARK: - Passphrase prompt
+
+    /// Pinentry answers for `usePinentry(answering:)`.
+    static let promptClosed = "ERR 83886179 Operation cancelled <Pinentry>"
+    static let wrongPassphrase = "D wrong\\nOK"
+
+    /// Adds a key with a passphrase and returns its fingerprint.
+    func addProtectedKey() throws -> String {
+        let (_, stderr, code) = try run(
+            ["--batch", "--pinentry-mode", "loopback", "--passphrase", "secret", "--status-fd", "2",
+             "--quick-gen-key", "protected@example.com"])
+        XCTAssertEqual(code, 0, stderr)
+        let created = try XCTUnwrap(stderr.components(separatedBy: "\n").first { $0.contains("KEY_CREATED") })
+        return try XCTUnwrap(created.components(separatedBy: " ").last)
+    }
+
     // MARK: - GPG subprocess runner
 
     /// Run a GPG command inside this homedir. Returns (stdout, stderr, exitCode).

@@ -355,7 +355,7 @@ extension GPGServiceImpl {
             let fingerprint = try validatedKeyIdentifier(fingerprint, fieldName: "fingerprint", allowShort: false)
             // --lsign-key asks which user IDs to sign once some already are, which
             // batch mode can't answer; --quick-lsign-key signs every unsigned one.
-            let (_, stderr, code) = try gpg(["--batch", "--quick-lsign-key", fingerprint])
+            let (_, stderr, status, code) = try gpgWithStatus(["--batch", "--quick-lsign-key", fingerprint])
             let key = try listKeys(["--list-keys", "--with-sig-check", fingerprint], secret: false).first
             // gpg signs no expired key, yet exits 0.
             if let key, !key.isRevoked, !key.isUsable() {
@@ -366,7 +366,7 @@ extension GPGServiceImpl {
             // on every address counts; a key without addresses stays an error.
             let isSigned = code == 0 || key?.isVerified == true
             guard isSigned else {
-                throw GPGXPCError.make(.gpgFailed, message: "gpg lsign-key failed: \(stderr)")
+                throw GPGXPCError.make(.gpgFailed, message: verificationFailure(status: status, stderr: stderr))
             }
             _ = try? gpg(["--batch", "--check-trustdb"])
             log.info("lsignKey: locally signed key")

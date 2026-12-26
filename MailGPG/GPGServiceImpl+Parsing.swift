@@ -296,7 +296,7 @@ extension GPGServiceImpl {
         }
 
         if let keyError, keyError != noSecretKey {
-            return promptFailure(code: keyError, secret: "passphrase", retry: "Open")
+            return promptFailure(code: keyError, secret: "passphrase", retry: "Open the message")
                 ?? "GnuPG could not use your secret key (GnuPG error \(keyError)). If the key is on a YubiKey or "
                 + "smartcard, make sure it is inserted; otherwise check pinentry in MailGPG's diagnostics."
         }
@@ -328,7 +328,7 @@ extension GPGServiceImpl {
         if reports("get_passphrase", code: 85) { return missingPinentry(toAskFor: "the password") }
         let code: UInt32? = hasStatus("CANCELED_BY_USER", in: status) ? 99
             : reports("symkey_decrypt.maybe_error", code: 11) ? 11 : nil
-        return code.flatMap { promptFailure(code: $0, secret: "password", retry: "Open") }
+        return code.flatMap { promptFailure(code: $0, secret: "password", retry: "Open the message") }
     }
 
     /// Why signing or encrypting a message failed, in words for the sender,
@@ -353,7 +353,7 @@ extension GPGServiceImpl {
             }
         }
 
-        if let error, let reason = promptFailure(code: error, secret: "passphrase", retry: "Send") { return reason }
+        if let error, let reason = promptFailure(code: error, secret: "passphrase", retry: "Send the message") { return reason }
         if error == 85 { // GPG_ERR_NO_PIN_ENTRY
             return missingPinentry(toAskFor: "your passphrase")
         }
@@ -361,6 +361,22 @@ extension GPGServiceImpl {
         let code = error.map { "GnuPG error \($0)" } ?? "exit code \(exitCode)"
         let words = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         return "GnuPG could not sign or encrypt the message (\(code))." + (words.isEmpty ? "" : " It says: \(words)")
+    }
+
+    /// Why verifying (locally signing) a key failed, in words for the user, from
+    /// the error code of `ERROR keyedit.sign-key`. `stderr` is in the user's
+    /// language and only shown, for a failure that has no words here.
+    func verificationFailure(status: String, stderr: String) -> String {
+        let error = status.components(separatedBy: "\n")
+            .first { $0.hasPrefix("[GNUPG:] ERROR keyedit.sign-key ") }
+            .flatMap { UInt32($0.components(separatedBy: " ")[3]) }
+            .map { $0 & 0xFFFF }
+        if error == 17 { // GPG_ERR_NO_SECKEY, also when your only key is expired or revoked
+            return "You have no secret key that can sign. "
+                + "To verify someone's key, you need a key of your own that is not expired or revoked."
+        }
+        return error.flatMap { promptFailure(code: $0, secret: "passphrase", retry: "Verify the key") }
+            ?? "gpg lsign-key failed: \(stderr)"
     }
 
     private func missingPinentry(toAskFor secret: String) -> String {
@@ -374,9 +390,9 @@ extension GPGServiceImpl {
     private func promptFailure(code: UInt32, secret: String, retry: String) -> String? {
         switch code {
         case 99, 198: // GPG_ERR_CANCELED, GPG_ERR_FULLY_CANCELED
-            return "The \(secret) prompt was cancelled. \(retry) the message again to be asked again."
+            return "The \(secret) prompt was cancelled. \(retry) again to be asked again."
         case 11: // GPG_ERR_BAD_PASSPHRASE
-            return "The \(secret) was wrong. \(retry) the message again to be asked again."
+            return "The \(secret) was wrong. \(retry) again to be asked again."
         default:
             return nil
         }

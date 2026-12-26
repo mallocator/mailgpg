@@ -58,37 +58,27 @@ final class SendFailureTests: XCTestCase {
         }
     }
 
-    /// Adds a key with a passphrase and returns its fingerprint.
-    private func addProtectedKey() throws -> String {
-        let (_, stderr, code) = try homedir.run(
-            ["--batch", "--pinentry-mode", "loopback", "--passphrase", "secret", "--status-fd", "2",
-             "--quick-gen-key", "protected@example.com"])
-        XCTAssertEqual(code, 0, stderr)
-        let created = try XCTUnwrap(stderr.components(separatedBy: "\n").first { $0.contains("KEY_CREATED") })
-        return try XCTUnwrap(created.components(separatedBy: " ").last)
-    }
-
     private func assertBothSigningSends(_ signer: String, say reason: String, line: UInt = #line) throws {
         XCTAssertEqual(try signFailure(signer, line: line), reason, line: line)
         XCTAssertEqual(try signAndEncryptFailure(signer, to: homedir.fingerprint, line: line), reason, line: line)
     }
 
     func testCancelledPrompt() throws {
-        let signer = try addProtectedKey()
-        try homedir.usePinentry(answering: "ERR 83886179 Operation cancelled <Pinentry>")
+        let signer = try homedir.addProtectedKey()
+        try homedir.usePinentry(answering: TempGPGHomedir.promptClosed)
         try assertBothSigningSends(
             signer, say: "The passphrase prompt was cancelled. Send the message again to be asked again.")
     }
 
     func testWrongPassphrase() throws {
-        let signer = try addProtectedKey()
-        try homedir.usePinentry(answering: "D wrong\\nOK")
+        let signer = try homedir.addProtectedKey()
+        try homedir.usePinentry(answering: TempGPGHomedir.wrongPassphrase)
         try assertBothSigningSends(
             signer, say: "The passphrase was wrong. Send the message again to be asked again.")
     }
 
     func testMissingPinentry() throws {
-        let signer = try addProtectedKey()
+        let signer = try homedir.addProtectedKey()
         try homedir.usePinentry(answering: nil)
         try assertBothSigningSends(
             signer, say: "GnuPG could not ask for your passphrase, because it found no pinentry. "
