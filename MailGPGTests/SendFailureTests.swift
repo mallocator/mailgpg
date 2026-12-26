@@ -68,32 +68,6 @@ final class SendFailureTests: XCTestCase {
         return try XCTUnwrap(created.components(separatedBy: " ").last)
     }
 
-    /// Makes gpg-agent ask a pinentry that answers GETPIN with `answer`, or
-    /// one that doesn't exist. The restart also forgets cached passphrases.
-    private func usePinentry(answering answer: String?) throws {
-        let pinentry = homedir.path + "/pinentry"
-        if let answer {
-            try """
-                #!/bin/sh
-                echo OK
-                while read -r command rest; do
-                    case "$command" in
-                        GETPIN) printf '\(answer)\\n' ;;
-                        BYE) echo OK; exit 0 ;;
-                        *) echo OK ;;
-                    esac
-                done
-
-                """.write(toFile: pinentry, atomically: true, encoding: .utf8)
-            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: pinentry)
-        }
-        try "pinentry-program \(pinentry)\n".write(
-            toFile: homedir.path + "/gpg-agent.conf", atomically: true, encoding: .utf8)
-        let gpgconf = URL(fileURLWithPath: try GPGLocator.locate())
-            .deletingLastPathComponent().appendingPathComponent("gpgconf").path
-        XCTAssertEqual(try svc.run(gpgconf, args: ["--kill", "gpg-agent"]).exitCode, 0)
-    }
-
     private func assertBothSigningSends(_ signer: String, say reason: String, line: UInt = #line) throws {
         XCTAssertEqual(try signFailure(signer, line: line), reason, line: line)
         XCTAssertEqual(try signAndEncryptFailure(signer, to: homedir.fingerprint, line: line), reason, line: line)
@@ -101,21 +75,21 @@ final class SendFailureTests: XCTestCase {
 
     func testCancelledPrompt() throws {
         let signer = try addProtectedKey()
-        try usePinentry(answering: "ERR 83886179 Operation cancelled <Pinentry>")
+        try homedir.usePinentry(answering: "ERR 83886179 Operation cancelled <Pinentry>")
         try assertBothSigningSends(
             signer, say: "The passphrase prompt was cancelled. Send the message again to be asked again.")
     }
 
     func testWrongPassphrase() throws {
         let signer = try addProtectedKey()
-        try usePinentry(answering: "D wrong\\nOK")
+        try homedir.usePinentry(answering: "D wrong\\nOK")
         try assertBothSigningSends(
             signer, say: "The passphrase was wrong. Send the message again to be asked again.")
     }
 
     func testMissingPinentry() throws {
         let signer = try addProtectedKey()
-        try usePinentry(answering: nil)
+        try homedir.usePinentry(answering: nil)
         try assertBothSigningSends(
             signer, say: "GnuPG could not ask for your passphrase, because it found no pinentry. "
                 + "MailGPG's diagnostics show how to set it up.")

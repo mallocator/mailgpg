@@ -259,6 +259,7 @@ extension GPGServiceImpl {
     /// cancelled or the passphrase wrong, so the error code of
     /// `ERROR pkdecrypt_failed` (libgpg-error, low 16 bits) decides first.
     /// With several recipients, the error of a key the user has beats a missing one.
+    /// A password that failed beside only missing keys is named after them.
     func decryptionFailure(status: String) -> String {
         let lines = status.components(separatedBy: "\n")
         var missingKeys: [String] = []
@@ -278,18 +279,39 @@ extension GPGServiceImpl {
         }
 
         if let keyError, keyError != noSecretKey {
-            return promptFailure(code: keyError, retry: "Open")
+            return promptFailure(code: keyError, secret: "passphrase", retry: "Open")
                 ?? "GnuPG could not use your secret key (GnuPG error \(keyError)). If the key is on a YubiKey or "
                 + "smartcard, make sure it is inserted; otherwise check pinentry in MailGPG's diagnostics."
         }
+        let passwordError = passwordFailure(status: status)
         if keyError != nil || !missingKeys.isEmpty {
             // A hidden recipient's key ID is all zeros.
             let named = missingKeys.filter { $0.contains { $0 != "0" } }
             let list = named.isEmpty ? "" : " It was encrypted for: \(named.joined(separator: ", "))."
-            return "None of your secret keys can decrypt it.\(list)"
+            return "None of your secret keys can decrypt it.\(list)" + (passwordError.map { " " + $0 } ?? "")
         }
-        return configurationFailure(status: status)
+        return passwordError ?? configurationFailure(status: status)
             ?? "The encrypted data is damaged or incomplete. Ask the sender to send it again."
+    }
+
+    /// Why the password of a message encrypted with one (`gpg -c`) didn't open
+    /// it. gpg reports a bad passphrase after a closed prompt too, and a closed
+    /// prompt after a missing pinentry, so the first cause decides. Nil when the
+    /// password or a key did open it: then the data is what failed.
+    private func passwordFailure(status: String) -> String? {
+        if hasStatus("BADMDC", in: status) || hasStatus("DECRYPTION_KEY", in: status) { return nil }
+        // The code comes with or without its name: `85`, `11_BAD_PASSPHRASE`.
+        func reports(_ location: String, code: UInt32) -> Bool {
+            status.components(separatedBy: "\n").contains { line in
+                let fields = line.components(separatedBy: " ")
+                guard statusKeyword(of: line) == "ERROR", fields.count >= 4, fields[2] == location else { return false }
+                return UInt32(fields[3].prefix { $0.isNumber }).map { $0 & 0xFFFF } == code
+            }
+        }
+        if reports("get_passphrase", code: 85) { return missingPinentry(toAskFor: "the password") }
+        let code: UInt32? = hasStatus("CANCELED_BY_USER", in: status) ? 99
+            : reports("symkey_decrypt.maybe_error", code: 11) ? 11 : nil
+        return code.flatMap { promptFailure(code: $0, secret: "password", retry: "Open") }
     }
 
     /// Why signing or encrypting a message failed, in words for the sender,
@@ -314,10 +336,9 @@ extension GPGServiceImpl {
             }
         }
 
-        if let error, let reason = promptFailure(code: error, retry: "Send") { return reason }
+        if let error, let reason = promptFailure(code: error, secret: "passphrase", retry: "Send") { return reason }
         if error == 85 { // GPG_ERR_NO_PIN_ENTRY
-            return "GnuPG could not ask for your passphrase, because it found no pinentry. "
-                + "MailGPG's diagnostics show how to set it up."
+            return missingPinentry(toAskFor: "your passphrase")
         }
         if let reason = unusableKey ?? configurationFailure(status: status) { return reason }
         let code = error.map { "GnuPG error \($0)" } ?? "exit code \(exitCode)"
@@ -325,14 +346,20 @@ extension GPGServiceImpl {
         return "GnuPG could not sign or encrypt the message (\(code))." + (words.isEmpty ? "" : " It says: \(words)")
     }
 
-    /// The reason when the user cancelled the passphrase prompt or mistyped,
-    /// from a libgpg-error code. `retry` is what brings the prompt back.
-    private func promptFailure(code: UInt32, retry: String) -> String? {
+    private func missingPinentry(toAskFor secret: String) -> String {
+        "GnuPG could not ask for \(secret), because it found no pinentry. "
+            + "MailGPG's diagnostics show how to set it up."
+    }
+
+    /// The reason when the user cancelled the prompt or mistyped, from a
+    /// libgpg-error code. `secret` is what it asked for: a key's passphrase or a
+    /// message's password. `retry` is what brings the prompt back.
+    private func promptFailure(code: UInt32, secret: String, retry: String) -> String? {
         switch code {
         case 99, 198: // GPG_ERR_CANCELED, GPG_ERR_FULLY_CANCELED
-            return "The passphrase prompt was cancelled. \(retry) the message again to be asked again."
+            return "The \(secret) prompt was cancelled. \(retry) the message again to be asked again."
         case 11: // GPG_ERR_BAD_PASSPHRASE
-            return "The passphrase was wrong. \(retry) the message again to be asked again."
+            return "The \(secret) was wrong. \(retry) the message again to be asked again."
         default:
             return nil
         }

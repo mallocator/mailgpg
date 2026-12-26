@@ -105,6 +105,30 @@ final class TempGPGHomedir {
         return String(try XCTUnwrap(subkey).split(separator: ":", omittingEmptySubsequences: false)[4])
     }
 
+    /// Makes gpg-agent ask a pinentry that answers GETPIN with `answer`, or
+    /// one that doesn't exist. The restart also forgets cached passphrases.
+    func usePinentry(answering answer: String?) throws {
+        let pinentry = path + "/pinentry"
+        if let answer {
+            try """
+                #!/bin/sh
+                echo OK
+                while read -r command rest; do
+                    case "$command" in
+                        GETPIN) printf '\(answer)\\n' ;;
+                        BYE) echo OK; exit 0 ;;
+                        *) echo OK ;;
+                    esac
+                done
+
+                """.write(toFile: pinentry, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: pinentry)
+        }
+        try "pinentry-program \(pinentry)\n".write(
+            toFile: path + "/gpg-agent.conf", atomically: true, encoding: .utf8)
+        killAgent()
+    }
+
     private func killAgent() {
         guard let gpgPath = try? GPGLocator.locate() else { return }
         let gpgconfPath = URL(fileURLWithPath: gpgPath)
