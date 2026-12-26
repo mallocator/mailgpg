@@ -471,7 +471,12 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol, Sendable {
             // A signer key missing locally stays missing: looking it up would
             // tell the sender's domain (WKD) or a keyserver when and from where
             // the mail was read. The reader fetches it from the details sheet.
-            let status = parseDecryptStatus(status: statusText)
+            var status = parseDecryptStatus(status: statusText)
+            if status == .plain, try holdsSignature(payload) {
+                status = .signatureInvalid(
+                    reason: "The signature is damaged or missing, so the message may have been cut off or changed. "
+                          + "Ask the sender to send it again.")
+            }
 
             // MEDecodedMessage requires a complete RFC 2822 message (headers + body).
             // GPG only returns the decrypted payload bytes; we must reconstruct
@@ -493,10 +498,14 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol, Sendable {
     /// With the signature first (PGP 2.x), it reports the same for a text that
     /// was cut off, so such a message counts as incomplete.
     private func signatureFollowsText(in payload: Data) throws -> Bool {
+        try firstSignaturePacket(in: payload)?.hasPrefix(":onepass_sig") == true
+    }
+
+    /// gpg's line for the first packet of a message that holds or announces a signature.
+    private func firstSignaturePacket(in payload: Data) throws -> String? {
         let packets = try gpgWithStatus(["--list-packets", "--batch"], input: payload).stdout
         return String(gpgOutput: packets).components(separatedBy: "\n")
-            .first { $0.hasPrefix(":onepass_sig packet:") || $0.hasPrefix(":signature packet:") }?
-            .hasPrefix(":onepass_sig") == true
+            .first { $0.hasPrefix(":onepass_sig packet:") || $0.hasPrefix(":signature packet:") }
     }
 
     /// The attachments of an inline-PGP message that may be shown with its
@@ -550,6 +559,14 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol, Sendable {
             kept.append((attachment.filename, plaintext))
         }
         return kept
+    }
+
+    /// Whether a message that is not encrypted was signed. With its end cut off
+    /// inside or right before the signature, gpg exits 0 and reports no
+    /// signature at all, only sometimes `NODATA`. The packet that announces the
+    /// signature comes before the text and is still there.
+    private func holdsSignature(_ payload: Data) throws -> Bool {
+        try firstSignaturePacket(in: payload) != nil
     }
 
     private static func gpgNotFoundError() -> NSError {

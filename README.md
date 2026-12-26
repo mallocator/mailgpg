@@ -323,7 +323,8 @@ the signer's key is missing; a small message that unpacks to over 256 MB ends in
 filling the Mac's memory; a verified
 signature is no longer also shown as a `signature.asc` attachment, which could
 hang Mail on send and lose the message; a mail that is only an attachment no
-longer shows its file name outside the encrypted part; signed mail names the hash gpg used in
+longer shows its file name outside the encrypted part; a signed PGP message
+whose signature was cut off says so instead of passing for unsigned mail; signed mail names the hash gpg used in
 its header (`micalg`) instead of always SHA-256; an encrypted send needs
 a resolved key for every To, Cc and Bcc address and fails otherwise, instead of
 going out encrypted to fewer people, as old ciphertext after an edit, or as
