@@ -310,7 +310,10 @@ that were encrypted and signed like its text, also under a non-ASCII name, and
 its text is read in the charset the sender named; mail from gpg4o and Exchange
 gateways, whose armour is base64-encoded, is decrypted, also PGP/MIME that
 Exchange turned into `multipart/mixed`; so is mail whose HTML text is only the
-encrypted block, in any transfer encoding; readable mail with an
+encrypted block, in any transfer encoding; unencrypted text around an encrypted
+block, or in another part of the mail such as a mailing list's footer, is left
+out of the decrypted mail, where it would look encrypted too: a banner says so,
+and View > Message > Raw Source has the text; readable mail with an
 encrypted attachment or a forwarded encrypted mail is shown as it is, with the
 attachment still encrypted, instead of only the decrypted attachment; an
 encrypted message that cannot be decrypted says why instead of showing the raw

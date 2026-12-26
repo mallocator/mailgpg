@@ -639,7 +639,7 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
             let combined = SecurityStatus.nested(decryption: decryptStatus, signature: rawStatus)
             let status = IncomingMessage.checkSignerMatchesSender(combined, messageData: data)
             return (makeDecodedMessage(data: plaintext, status: status, wasEncrypted: decryptStatus.isDecrypted,
-                                       banner: protectedSubjectBanner(outer: data, plaintext: plaintext)), status)
+                                       banner: banner(outer: data, plaintext: plaintext)), status)
         }
         let status = IncomingMessage.checkSignerMatchesSender(rawStatus, messageData: data)
         return (makeDecodedMessage(
@@ -687,39 +687,52 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
                                              wasEncrypted: decryptStatus.isDecrypted)
         }
         // Our own drafts are never signed. A signed message with a draft's header
-        // is somebody else's and keeps its status.
-        if case .encrypted(let signers) = status, signers.isEmpty,
+        // is somebody else's and keeps its status, and so is one with unencrypted
+        // text besides, which keeps its banner.
+        if case .encrypted(let signers) = status, signers.isEmpty, !RawMessage.hasTextBesideCiphertext(data),
            DraftEncryption.isDraft(header: { headerValue($0, in: data) }) {
             return (DraftEncryption.decoded(plaintext), status)
         }
         return (makeDecodedMessage(data: displayed ?? plaintext, status: status,
                                    wasEncrypted: decryptStatus.isDecrypted,
-                                   banner: protectedSubjectBanner(outer: data, plaintext: plaintext,
-                                                                  signedEntity: signedEntity)), status)
+                                   banner: banner(outer: data, plaintext: plaintext,
+                                                  signedEntity: signedEntity)), status)
     }
 
     /// What stands in for a hidden subject: "..." from Memory Hole clients and
     /// ours, "[...]" from RFC 9788 ones such as Delta Chat.
     private nonisolated static let subjectPlaceholders: Set = ["...", "[...]"]
 
-    /// Protected subject: when the outer subject is a placeholder and the
-    /// decrypted message has a real one, show it in a banner. Any other outer
-    /// subject gets none: a mailing list's prefix would show it on every mail.
+    /// What the reader must know besides the decrypted mail; Mail shows one
+    /// banner per message. The notice about left-out text comes first: the sender
+    /// chose the subject, and a long one must not push the notice out of sight.
+    private nonisolated static func banner(outer: Data, plaintext: Data,
+                                           signedEntity: Data? = nil) -> MEDecodedMessageBanner? {
+        // Without the text itself: under the mail's lock it would look encrypted.
+        let notice = RawMessage.hasTextBesideCiphertext(outer)
+            ? "This mail also has unencrypted text that isn't shown. See View > Message > Raw Source." : nil
+        let subject = protectedSubject(outer: outer, plaintext: plaintext, signedEntity: signedEntity)
+            .map { "🔒 Subject: \($0)" }
+        let facts = [notice, subject].compactMap { $0 }
+        guard !facts.isEmpty else { return nil }
+        return MEDecodedMessageBanner(title: facts.joined(separator: "\n"), primaryActionTitle: "", dismissable: false)
+    }
+
+    /// Protected subject: the decrypted message's real one when the outer
+    /// subject is a placeholder. Any other outer subject gives none: a mailing
+    /// list's prefix would show the banner on every mail.
     ///
     /// In a mail signed first, then encrypted, the subject of `signedEntity` wins:
     /// RFC 9788 takes protected headers from the Cryptographic Payload, the part
     /// inside all signature and encryption layers. The signature doesn't cover the
     /// multipart/signed headers around it, so theirs is only the fallback.
-    private nonisolated static func protectedSubjectBanner(outer: Data, plaintext: Data,
-                                                           signedEntity: Data? = nil) -> MEDecodedMessageBanner? {
+    private nonisolated static func protectedSubject(outer: Data, plaintext: Data,
+                                                     signedEntity: Data?) -> String? {
         guard let inner = signedEntity.flatMap({ headerValue("subject", in: $0) })
                 ?? headerValue("subject", in: plaintext),
               let outerSubject = headerValue("subject", in: outer),
               subjectPlaceholders.contains(outerSubject), inner != outerSubject else { return nil }
-        return MEDecodedMessageBanner(
-            title: "🔒 Subject: \(IncomingMessage.decodeMIMEWords(inner))",
-            primaryActionTitle: "",
-            dismissable: false)
+        return IncomingMessage.decodeMIMEWords(inner)
     }
 
     /// - Parameter wasEncrypted: `true` when returning decrypted plaintext,

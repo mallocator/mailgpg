@@ -52,7 +52,9 @@ nonisolated enum RawMessage {
         let isSigned: Bool
     }
 
-    private static let inlineMessageMarker = Data("-----BEGIN PGP MESSAGE-----".utf8)
+    private static let armorBegin = "-----BEGIN PGP MESSAGE-----"
+    private static let armorEnd = "-----END PGP MESSAGE-----"
+    private static let inlineMessageMarker = Data(armorBegin.utf8)
     /// `inlineMessageMarker` in base64. Its 27 bytes encode to exactly these 36
     /// characters when the armour starts the part, and they fit on its first line.
     private static let base64MessageMarker = Data("LS0tLS1CRUdJTiBQR1AgTUVTU0FHRS0tLS0t".utf8)
@@ -190,11 +192,17 @@ nonisolated enum RawMessage {
     /// Whether a text part shows nothing, as clients add beside an attachment
     /// sent without a word.
     private static func isBlankText(_ entity: Data) -> Bool {
-        // Lenient: text in another charset is text too.
+        shownText(of: entity).allSatisfy(\.isWhitespace)
+    }
+
+    /// The text a text part shows, its transfer encoding and HTML undone.
+    private static func shownText(of entity: Data) -> String {
+        // Lenient: text in another charset is text too, and a stray byte in
+        // damaged armour is no reason to say less.
         // swiftlint:disable:next optional_data_string_conversion
         let body = String(decoding: decodedBody(of: entity), as: UTF8.self)
         let isHTML = mediaType(of: contentType(of: entity) ?? "") == "text/html"
-        return (isHTML ? HTMLText.text(of: body) : body).allSatisfy(\.isWhitespace)
+        return isHTML ? HTMLText.text(of: body) : body
     }
 
     /// Whether a text/plain part within `nestingLimit` is base64-encoded armour,
@@ -264,6 +272,28 @@ nonisolated enum RawMessage {
             && isBlankText(entity)
     }
 
+    /// Whether an encrypted message also has readable text outside its encrypted
+    /// blocks, which decrypting it leaves out: above or below a block, in a part
+    /// of its own such as a mailing list's footer, or in a forwarded message.
+    /// Text in a named file is an attachment and doesn't count.
+    static func hasTextBesideCiphertext(_ entity: Data, depth: Int = 0) -> Bool {
+        guard depth < nestingLimit else { return false }
+        if let parts = parts(of: entity) {
+            return parts.contains { hasTextBesideCiphertext($0, depth: depth + 1) }
+        }
+        let contentType = contentType(of: entity) ?? "text/plain"
+        let mediaType = mediaType(of: contentType)
+        if mediaType == "message/rfc822" { return true }
+        guard mediaType.hasPrefix("text/"), !isAttachment(entity, contentType: contentType) else { return false }
+        var rest = shownText(of: entity)[...]
+        while let begin = rest.range(of: armorBegin),
+              let end = rest.range(of: armorEnd, range: begin.upperBound..<rest.endIndex) {
+            guard rest[..<begin.lowerBound].allSatisfy(\.isWhitespace) else { return true }
+            rest = rest[end.upperBound...]
+        }
+        return !rest.allSatisfy(\.isWhitespace)
+    }
+
     /// The parts of a multipart entity, nil for any other.
     private static func parts(of entity: Data) -> [Data]? {
         guard let contentType = contentType(of: entity), mediaType(of: contentType).hasPrefix("multipart/"),
@@ -277,12 +307,8 @@ nonisolated enum RawMessage {
     static func loneArmor(in entity: Data) -> String? {
         let mediaType = mediaType(of: contentType(of: entity) ?? "text/plain")
         guard mediaType == "text/plain" || mediaType == "text/html" else { return nil }
-        // Lenient: a stray byte in damaged armour is no reason to say less.
-        // swiftlint:disable:next optional_data_string_conversion
-        let body = String(decoding: decodedBody(of: entity), as: UTF8.self)
-        let text = (mediaType == "text/html" ? HTMLText.text(of: body) : body)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let begin = "-----BEGIN PGP MESSAGE-----", end = "-----END PGP MESSAGE-----"
+        let text = shownText(of: entity).trimmingCharacters(in: .whitespacesAndNewlines)
+        let begin = armorBegin, end = armorEnd
         guard text.hasPrefix(begin), text.hasSuffix(end), text.components(separatedBy: end).count == 2 else { return nil }
         guard mediaType == "text/html" else { return text }
         // HTML adds and drops blank lines, and the one after the armour headers
