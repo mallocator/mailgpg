@@ -462,7 +462,9 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol, Sendable {
             let decryptionOkay = hasStatus("DECRYPTION_OKAY", in: statusText)
             // gpg exits 0 on ciphertext cut off in transit, with whatever it
             // got out of it; ENC_TO says there was something to decrypt.
-            guard decryptionOkay || (code == 0 && !hasStatus("ENC_TO", in: statusText)) else {
+            let readable = try decryptionOkay || (code == 0 && !hasStatus("ENC_TO", in: statusText))
+                || (onlySignerKeyIsMissing(status: statusText) && signatureFollowsText(in: payload))
+            guard readable else {
                 log.error("decrypt: gpg failed with exit=\(code)")
                 throw GPGXPCError.make(.gpgFailed, message: decryptionFailure(status: statusText))
             }
@@ -484,6 +486,17 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol, Sendable {
         } catch {
             reply(nil, nil, error as NSError)
         }
+    }
+
+    /// Whether a signed message has its signature after the text, as gpg writes
+    /// it. gpg then reports a missing signer key only once it read all the text.
+    /// With the signature first (PGP 2.x), it reports the same for a text that
+    /// was cut off, so such a message counts as incomplete.
+    private func signatureFollowsText(in payload: Data) throws -> Bool {
+        let packets = try gpgWithStatus(["--list-packets", "--batch"], input: payload).stdout
+        return String(gpgOutput: packets).components(separatedBy: "\n")
+            .first { $0.hasPrefix(":onepass_sig packet:") || $0.hasPrefix(":signature packet:") }?
+            .hasPrefix(":onepass_sig") == true
     }
 
     /// The attachments of an inline-PGP message that may be shown with its

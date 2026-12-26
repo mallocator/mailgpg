@@ -254,6 +254,23 @@ extension GPGServiceImpl {
         return signers.isEmpty ? .plain : .signed(signers: signers)
     }
 
+    /// Whether a `gpg --decrypt` that failed read a message that was signed but
+    /// not encrypted, and lacked nothing but a signer's key. Lists what gpg may
+    /// write then, so that any other line, such as one about decryption, says no.
+    func onlySignerKeyIsMissing(status: String) -> Bool {
+        let expected: Set = ["PLAINTEXT", "PLAINTEXT_LENGTH", "NEWSIG", "ERRSIG", "NO_PUBKEY", "FAILURE",
+                             // Another signature on it that is good.
+                             "KEY_CONSIDERED", "SIG_ID", "GOODSIG", "VALIDSIG", "VERIFICATION_COMPLIANCE_MODE",
+                             "TRUST_UNDEFINED", "TRUST_NEVER", "TRUST_MARGINAL", "TRUST_FULLY", "TRUST_ULTIMATE",
+                             "NOTATION_NAME", "NOTATION_FLAGS", "NOTATION_DATA", "POLICY_URL"]
+        let onlyExpected = status.components(separatedBy: "\n").allSatisfy { line in
+            guard let keyword = statusKeyword(of: line) else { return true }
+            return expected.contains(keyword) && (keyword != "FAILURE" || line.hasPrefix("[GNUPG:] FAILURE gpg-exit "))
+        }
+        return onlyExpected && hasStatus("PLAINTEXT", in: status) && hasStatus("NO_PUBKEY", in: status)
+            && unsupportedSignature(status: status) == nil
+    }
+
     /// Why `gpg --decrypt` failed, in words for the reader, from its status
     /// lines. gpg also writes NO_SECKEY for a key it has when the prompt was
     /// cancelled or the passphrase wrong, so the error code of
