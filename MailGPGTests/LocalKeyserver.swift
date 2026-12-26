@@ -6,18 +6,19 @@ import Foundation
 /// An HKP keyserver on 127.0.0.1 that counts the requests it gets and answers
 /// each with the `armoredKey` it has by then, or with a 404 when it has none.
 /// Tests point `GPGServiceImpl(keyservers:)` at `url` to see whether a call
-/// goes online.
+/// goes online. A `silent` one takes the request and never answers.
 /// It serves until the test process ends.
 nonisolated final class LocalKeyserver: @unchecked Sendable {
 
     /// `hkp://localhost:<port>`. dirmngr finds no keyserver at `hkp://127.0.0.1`.
     let url: String
     private let socket: Int32
+    private let isSilent: Bool
     private let lock = NSLock()
     private var _armoredKey: String?
     private var _requests = 0
 
-    /// The requests answered so far.
+    /// The requests received so far.
     var requests: Int { lock.withLock { _requests } }
 
     var armoredKey: String? {
@@ -25,8 +26,9 @@ nonisolated final class LocalKeyserver: @unchecked Sendable {
         set { lock.withLock { _armoredKey = newValue } }
     }
 
-    init(armoredKey: String? = nil) throws {
+    init(armoredKey: String? = nil, silent: Bool = false) throws {
         _armoredKey = armoredKey
+        isSilent = silent
         let socket = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         var addr = sockaddr_in()
         addr.sin_family = sa_family_t(AF_INET)
@@ -63,6 +65,7 @@ nonisolated final class LocalKeyserver: @unchecked Sendable {
                 _requests += 1
                 return _armoredKey
             }
+            if isSilent { continue }
             let body = Data((armoredKey ?? "").utf8)
             let head = "HTTP/1.1 \(armoredKey == nil ? "404 Not Found" : "200 OK")\r\n"
                 + "Content-Type: application/pgp-keys\r\n"

@@ -14,33 +14,57 @@ extension GPGServiceImpl {
 
     // MARK: - Key management
 
+    /// Runs the calls that ask a server. XPC delivers a connection's next call
+    /// only once the last one returned, so opening mail would wait for a slow
+    /// keyserver. Each lookup blocks threads of the pool that also reads gpg's
+    /// output for a decrypt, hence the limit.
+    private static let networkLookups: OperationQueue = {
+        let queue = OperationQueue()
+        queue.qualityOfService = .userInitiated
+        queue.maxConcurrentOperationCount = 4
+        return queue
+    }()
+
     func lookupKey(email: String,
                    reply: @escaping (Data?, Bool, Error?) -> Void) {
-        do {
-            var changed = false
-            let found = try resolveKey(email: email, forEncryption: true) { changed = true }
-            if let key = try found ?? revokedPinnedKey(for: email) {
-                reply(try xpcEncode(key), changed, nil)
-            } else {
-                reply(nil, changed, nil)
+        // XPC takes a reply on any thread.
+        nonisolated(unsafe) let reply = reply
+        Self.networkLookups.addOperation { [self] in
+            do {
+                var changed = false
+                let found = try resolveKey(email: email, forEncryption: true) { changed = true }
+                if let key = try found ?? revokedPinnedKey(for: email) {
+                    reply(try xpcEncode(key), changed, nil)
+                } else {
+                    reply(nil, changed, nil)
+                }
+            } catch {
+                reply(nil, false, GPGXPCError.make(.gpgFailed, message: error.localizedDescription))
             }
-        } catch {
-            reply(nil, false, GPGXPCError.make(.gpgFailed, message: error.localizedDescription))
         }
     }
 
     func fetchKey(keyID: String,
                   reply: @escaping (Data?, Error?) -> Void) {
-        do {
-            let keyID = try validatedKeyIdentifier(keyID, fieldName: "key ID")
-            if let key = try receiveKey(keyID) {
-                reply(try xpcEncode(key), nil)
-            } else {
-                reply(nil, nil)
+        // XPC takes a reply on any thread.
+        nonisolated(unsafe) let reply = reply
+        Self.networkLookups.addOperation { [self] in
+            do {
+                let keyID = try validatedKeyIdentifier(keyID, fieldName: "key ID")
+                if let key = try receiveKey(keyID) {
+                    reply(try xpcEncode(key), nil)
+                } else {
+                    reply(nil, nil)
+                }
+            } catch {
+                reply(nil, error as NSError)
             }
-        } catch {
-            reply(nil, error as NSError)
         }
+    }
+
+    /// When to stop asking one server, at the latest at the whole lookup's deadline.
+    func requestDeadline(within lookup: DispatchTime = .distantFuture) -> DispatchTime {
+        min(.now() + networkTimeLimits.request, lookup)
     }
 
     /// Resolve a key by email address.
@@ -53,7 +77,8 @@ extension GPGServiceImpl {
     /// Steps 2 and 3 use `--locate-external-keys` with `nodefault`: otherwise
     /// gpg answers from the keyring with the expired key step 1 rejected, and
     /// asks nobody for the renewed one.
-    /// Returns the best usable key found, or `nil` if none was found.
+    /// Returns the best usable key found, or `nil` if none was found. A server
+    /// that doesn't answer within `networkTimeLimits` counts as having none.
     /// Keys are auto-imported by GPG on steps 2 and 3. `forEncryption` skips keys
     /// without a usable encryption subkey in the lookups by address. `onImport`
     /// runs when gpg added or updated a key, also one not usable here.
@@ -61,8 +86,8 @@ extension GPGServiceImpl {
         let keyservers = currentKeyservers()
 
         /// The keys gpg found and imported.
-        func locate(_ args: [String]) throws -> [KeyInfo] {
-            let (out, _, status, code) = try gpgWithStatus(args)
+        func locate(_ args: [String], before deadline: DispatchTime) throws -> [KeyInfo] {
+            let (out, _, status, code) = try gpgWithStatus(args, deadline: requestDeadline(within: deadline))
             if importChangedKeyring(status: status) { onImport() }
             guard code == 0 || hasStatus("IMPORT_OK", in: status) else { return [] }
             return parseColonOutput(String(gpgOutput: out), wantSecretKeys: false)
@@ -102,12 +127,12 @@ extension GPGServiceImpl {
             // hit says the recipient's own mail domain publishes this key for
             // this address right now; a keyserver hit says only that somebody
             // uploaded it at some point.
+            let deadline = DispatchTime.now() + networkTimeLimits.lookup
             let published = try locate(mailDomainLookup + [
-                "--keyserver-options", "timeout=10",
                 "--no-auto-check-trustdb",
                 "--with-colons", "--fixed-list-mode",
                 "--locate-external-keys", "--", email
-            ])
+            ], before: deadline)
             if var key = usableKey(for: email, in: published, forEncryption: forEncryption, pinned: pinned) {
                 key.viaWKD = true
                 log.info("resolveKey: found via WKD")
@@ -115,17 +140,15 @@ extension GPGServiceImpl {
             }
 
             // ── Step 3: keyservers by email ───────────────────────────────
-            // --keyserver-options timeout=10: don't block indefinitely.
             // --no-auto-check-trustdb: skip trust-DB rebuild (~1 s saved).
-            for ks in keyservers {
+            for ks in keyservers where .now() < deadline {
                 let found = try locate([
                     "--keyserver", ks,
                     "--auto-key-locate", "clear,nodefault,keyserver",
-                    "--keyserver-options", "timeout=10",
                     "--no-auto-check-trustdb",
                     "--with-colons", "--fixed-list-mode",
                     "--locate-external-keys", "--", email
-                ])
+                ], before: deadline)
                 if let key = usableKey(for: email, in: found, forEncryption: forEncryption, pinned: pinned) {
                     return key
                 }
@@ -139,10 +162,14 @@ extension GPGServiceImpl {
     /// Returns nil only when every keyserver answered that it has no such key.
     private func receiveKey(_ keyID: String) throws -> KeyInfo? {
         var failures: Set<ReceiveFailure> = []
+        let deadline = DispatchTime.now() + networkTimeLimits.lookup
         for keyserver in currentKeyservers() {
-            let (_, _, status, code) = try gpgWithStatus([
-                "--keyserver", keyserver, "--keyserver-options", "timeout=10", "--recv-keys", keyID
-            ])
+            guard .now() < deadline else {
+                failures.insert(.unreachable)
+                break
+            }
+            let (_, _, status, code) = try gpgWithStatus(
+                ["--keyserver", keyserver, "--recv-keys", keyID], deadline: requestDeadline(within: deadline))
             guard code == 0 || hasStatus("IMPORT_OK", in: status) else {
                 failures.insert(receiveFailure(in: status))
                 continue

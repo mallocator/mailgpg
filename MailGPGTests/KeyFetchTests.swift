@@ -98,6 +98,38 @@ final class KeyFetchTests: XCTestCase {
         XCTAssertNotNil(result.1)
     }
 
+    // MARK: - A server that never answers
+
+    /// Each server gets 1 s; the 2.5 s for all of them are over before the last one's turn.
+    func testLookupsEndAtTheirTimeLimit() throws {
+        let servers = try (0..<4).map { _ in try LocalKeyserver(silent: true) }
+        let svc = GPGServiceImpl(
+            gnupgHome: reader.path, pinnedKeys: [:], keyservers: servers.map(\.url),
+            mailDomainLookup: ["--keyserver", servers[0].url, "--auto-key-locate", "clear,nodefault,keyserver"],
+            networkTimeLimits: .init(request: 1, lookup: 2.5))
+
+        let start = Date()
+        XCTAssertNil(try svc.resolveKey(email: "nobody@example.invalid"))
+        XCTAssertLessThan(Date().timeIntervalSince(start), 5)
+        XCTAssertEqual(servers.last?.requests, 0)
+
+        let fetchStart = Date()
+        let (key, error) = fetch(sender.fingerprint, with: svc)
+        XCTAssertLessThan(Date().timeIntervalSince(fetchStart), 5)
+        XCTAssertNil(key)
+        XCTAssertEqual(error?.localizedDescription.contains(GPGXPCError.keyserverUnreachableMessage), true)
+    }
+
+    /// A silent server costs its own time only: the next one still gives the key.
+    func testFetchKey_goesOnToTheServerAfterASilentOne() throws {
+        let servers = [try LocalKeyserver(silent: true), try LocalKeyserver(armoredKey: try senderKey())]
+        let svc = GPGServiceImpl(gnupgHome: reader.path, keyservers: servers.map(\.url),
+                                 networkTimeLimits: .init(request: 5, lookup: 30))
+        let (key, error) = fetch(sender.fingerprint, with: svc)
+        XCTAssertNil(error)
+        XCTAssertEqual(try xpcDecode(KeyInfo.self, from: XCTUnwrap(key)).fingerprint, sender.fingerprint)
+    }
+
     // MARK: - No usable key
 
     /// Nothing listens on port 1.

@@ -97,7 +97,8 @@ import Foundation
     /// `nil` data (+ no error) when the key genuinely doesn't exist anywhere.
     /// The key is a revoked one when the address's pinned key was revoked and
     /// no other was found. `changed` says whether the search added or updated a
-    /// key, also when it found none to use.
+    /// key, also when it found none to use. Other calls on the connection go on
+    /// meanwhile. A server that doesn't answer in time counts as having no key.
     func lookupKey(
         email: String,
         reply: @escaping (_ keyInfoJSON: Data?, _ changed: Bool, Error?) -> Void
@@ -108,7 +109,8 @@ import Foundation
     /// its own when a mail opens, since a lookup tells a keyserver when and
     /// from where the mail was read. Returns a JSON-encoded `KeyInfo`, or
     /// `nil` data (+ no error) when every keyserver answered that it lacks the
-    /// key. A keyserver out of reach, or a key without a user ID, is an error.
+    /// key. A keyserver out of reach or too slow, or a key without a user ID,
+    /// is an error. Other calls on the connection go on meanwhile.
     func fetchKey(
         keyID: String,
         reply: @escaping (_ keyInfoJSON: Data?, Error?) -> Void

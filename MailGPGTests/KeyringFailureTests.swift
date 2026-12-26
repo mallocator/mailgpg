@@ -40,10 +40,13 @@ final class KeyringFailureTests: XCTestCase {
 
     private func lookup(_ email: String) -> Answer {
         var answer: Answer = ("lookup", nil, nil)
+        let sem = DispatchSemaphore(value: 0)
         service.lookupKey(email: email) { data, _, error in
             let key = data.flatMap { try? xpcDecode(KeyInfo.self, from: $0) }
             answer = ("lookup", key.map { [$0.fingerprint] }, error as NSError?)
+            sem.signal()
         }
+        sem.wait()
         return answer
     }
 
@@ -292,7 +295,12 @@ final class KeyringFailureTests: XCTestCase {
         XCTAssertEqual(try online.resolveKey(email: bobsAddress)?.fingerprint, bob.fingerprint)
         XCTAssertNil(delete(bob.fingerprint))
         var fetched: (data: Data?, error: Error?)
-        online.fetchKey(keyID: bob.fingerprint) { fetched = ($0, $1) }
+        let sem = DispatchSemaphore(value: 0)
+        online.fetchKey(keyID: bob.fingerprint) {
+            fetched = ($0, $1)
+            sem.signal()
+        }
+        sem.wait()
         XCTAssertNil(fetched.error)
         XCTAssertEqual(try xpcDecode(KeyInfo.self, from: XCTUnwrap(fetched.data)).fingerprint, bob.fingerprint)
     }

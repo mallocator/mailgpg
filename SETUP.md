@@ -394,6 +394,14 @@ list are kept when it also reports an error, such as for a second keyring it
 can't open. Tested with real `gpg`, not tried in Mail; to see it, add a line
 `no-such-option` to `~/.gnupg/gpg.conf` and open a compose window.
 
+**A slow keyserver doesn't hold up your mail** (`networkLookups` in
+`MailGPG/GPGServiceImpl+KeyManagement.swift`): the helper answered nothing else
+while it looked up a key online, so opening an encrypted message waited for the
+keyserver. Lookups now run beside the other calls. The mail domain and each
+keyserver get 10 seconds, a whole lookup 30; a recipient whose servers don't
+answer reads as having no key, and "Fetch Key" says that a keyserver could not
+be reached. Tested with a local keyserver that never answers, not tried in Mail.
+
 **A missing GnuPG is not a stopped helper** (`HelperAvailability` in
 `Shared/GPGServiceConnection.swift`): the compose panel and Mail's sign and
 encrypt buttons say that GnuPG was not found and how to install it. The buttons

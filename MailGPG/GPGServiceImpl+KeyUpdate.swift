@@ -60,11 +60,10 @@ extension GPGServiceImpl {
         let declined = try known.map { try localKeys([$0]).isEmpty } ?? false
 
         let (_, _, status, _) = try gpgWithStatus(mailDomainLookup + [
-            "--keyserver-options", "timeout=10",
             "--no-auto-check-trustdb",
             "--with-colons", "--fixed-list-mode",
             "--locate-external-keys", "--", address
-        ])
+        ], deadline: requestDeadline())
         let published = importedFingerprints(in: status)
         guard !published.isEmpty else { return }
 
@@ -93,10 +92,9 @@ extension GPGServiceImpl {
     private func refresh(_ fingerprint: String, from keyserver: String) throws {
         let (_, _, status, _) = try gpgWithStatus([
             "--keyserver", keyserver,
-            "--keyserver-options", "timeout=10",
             "--no-auto-check-trustdb",
             "--recv-keys", fingerprint
-        ])
+        ], deadline: requestDeadline())
         // An answer gpg took nothing from. keys.openpgp.org strips the user IDs
         // of every revoked key, and gpg imports no key without one, not even
         // its revocation (https://dev.gnupg.org/T4393, declined).
@@ -117,7 +115,7 @@ extension GPGServiceImpl {
         _ = try run(GPGAgent.toolPath("gpg-connect-agent"), args: [
             "--dirmngr", "KEYSERVER --clear \(keyserver)", "/datafile \(answer.path)",
             "KS_GET -- 0x\(fingerprint)", "/bye"
-        ])
+        ], deadline: requestDeadline())
         guard let armored = try? Data(contentsOf: answer), !armored.isEmpty else { return }
         let (key, _, _) = try gpg(["--batch", "--dearmor"], input: armored)
         for revocation in OpenPGPPackets.keyRevocations(in: key) {

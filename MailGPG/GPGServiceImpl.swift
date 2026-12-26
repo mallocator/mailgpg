@@ -10,7 +10,7 @@ let log = Logger(subsystem: "net.pyxzl.mailgpg", category: "gpg")
 /// unsandboxed host app, which is allowed to spawn subprocesses.
 ///
 /// One instance is created per incoming XPC connection by `GPGServiceListener`.
-final class GPGServiceImpl: NSObject, GPGXPCProtocol {
+final class GPGServiceImpl: NSObject, GPGXPCProtocol, Sendable {
 
     /// When non-nil, all GPG subprocesses run with `GNUPGHOME` set to this path
     /// instead of the user's default `~/.gnupg`. Intended for testing only.
@@ -42,14 +42,28 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
     /// `decryptedSizeLimit`; tests pass a smaller one.
     private let decryptedSizeLimit: Int
 
+    /// How long, in seconds, a mail domain or keyserver may take to answer.
+    /// gpg and dirmngr limit only the connecting, so one that then stays
+    /// silent would hold a lookup for good.
+    struct NetworkTimeLimits {
+        /// One question to one server.
+        var request = 10.0
+        /// All of a lookup's questions together.
+        var lookup = 30.0
+    }
+
+    /// Tests pass shorter ones.
+    let networkTimeLimits: NetworkTimeLimits
+
     /// Finds the gpg binary. Tests pass one that finds none.
-    private let locateGPG: () throws -> String
+    private let locateGPG: @Sendable () throws -> String
 
     init(gnupgHome: String? = nil, protectSubject: Bool? = nil, pinnedKeys: [String: String]? = nil,
          keyservers: [String]? = nil, correspondents: CorrespondentStore = GPGServiceImpl.sharedCorrespondents,
          mailDomainLookup: [String] = ["--auto-key-locate", "clear,nodefault,wkd"],
          decryptedSizeLimit: Int = GPGServiceImpl.decryptedSizeLimit,
-         locateGPG: @escaping () throws -> String = GPGLocator.locate) {
+         networkTimeLimits: NetworkTimeLimits = NetworkTimeLimits(),
+         locateGPG: @escaping @Sendable () throws -> String = GPGLocator.locate) {
         self.gnupgHome = gnupgHome
         self.protectSubjectOverride = protectSubject
         self.pinnedKeysOverride = pinnedKeys
@@ -57,6 +71,7 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
         self.correspondents = correspondents
         self.mailDomainLookup = mailDomainLookup
         self.decryptedSizeLimit = decryptedSizeLimit
+        self.networkTimeLimits = networkTimeLimits
         self.locateGPG = locateGPG
         super.init()
     }
@@ -117,18 +132,21 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
     /// - stderr carries human-readable progress and error messages from GPG.
     /// Machine-readable `[GNUPG:]` status lines are NOT read from either
     /// stream — see `gpgWithStatus` for why, and use that when you need them.
-    func gpg(_ args: [String], input: Data? = nil, outputLimit: Int = .max)
+    func gpg(_ args: [String], input: Data? = nil, outputLimit: Int = .max, deadline: DispatchTime = .distantFuture)
         throws -> (stdout: Data, stderr: String, exitCode: Int32) {
         // --no-tty: never attempt to open or read from a TTY.
         // Without this a background process with no terminal can hang waiting
         // for input that will never come.
-        try run(locateGPG(), args: ["--no-tty"] + args, input: input, outputLimit: outputLimit)
+        try run(locateGPG(), args: ["--no-tty"] + args, input: input, outputLimit: outputLimit,
+                deadline: deadline)
     }
 
     /// Runs gpg, or the GnuPG tool at `path`, with its output captured as `gpg` describes.
     /// Stops it and throws once it wrote more than `outputLimit` bytes to stdout. gpg's own
     /// `--max-output` cuts the output off and still reports `DECRYPTION_OKAY`.
-    func run(_ path: String, args: [String], input: Data? = nil, outputLimit: Int = .max)
+    /// Also stops it at `deadline`; then it returns what gpg wrote so far, with a failed exit code.
+    func run(_ path: String, args: [String], input: Data? = nil, outputLimit: Int = .max,
+             deadline: DispatchTime = .distantFuture)
         throws -> (stdout: Data, stderr: String, exitCode: Int32) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
@@ -198,7 +216,11 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
             errData = errPipe.fileHandleForReading.readDataToEndOfFile()
             group.leave()
         }
-        group.wait()
+        if group.wait(timeout: deadline) == .timedOut {
+            log.error("run: stopped at its time limit")
+            process.terminate()
+            group.wait()
+        }
         process.waitUntilExit()
         if isTooLarge {
             log.error("run: stopped after more than \(outputLimit) bytes of output")
@@ -217,7 +239,8 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
     /// attacker can write to: a UID crafted to contain a newline and a forged
     /// status line would be indistinguishable from the real thing. The status
     /// file carries only what GPG itself wrote.
-    func gpgWithStatus(_ args: [String], input: Data? = nil, outputLimit: Int = .max)
+    func gpgWithStatus(_ args: [String], input: Data? = nil, outputLimit: Int = .max,
+                       deadline: DispatchTime = .distantFuture)
         throws -> (stdout: Data, stderr: String, status: String, exitCode: Int32) {
 
         let statusURL = FileManager.default.temporaryDirectory
@@ -231,7 +254,8 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol {
         }
         defer { try? FileManager.default.removeItem(at: statusURL) }
 
-        let result = try gpg(["--status-file", statusURL.path] + args, input: input, outputLimit: outputLimit)
+        let result = try gpg(["--status-file", statusURL.path] + args, input: input, outputLimit: outputLimit,
+                             deadline: deadline)
         let status = String(gpgOutput: (try? Data(contentsOf: statusURL)) ?? Data())
         return (result.stdout, result.stderr, status, result.exitCode)
     }
