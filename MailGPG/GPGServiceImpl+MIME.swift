@@ -126,6 +126,22 @@ extension GPGServiceImpl {
         return fields
     }
 
+    /// Whether a decrypted text's first block is MIME headers, not a paragraph
+    /// that mentions one: every line is a field (`Name: value`) or continues
+    /// one, and at least one field is a Content-* field. Content-Type itself can
+    /// be missing, which means text/plain (RFC 2045 §5.2).
+    private func isMIMEHeaderBlock(_ block: String) -> Bool {
+        var hasContentField = false
+        for (index, line) in headerLines(from: block).enumerated() {
+            if index > 0, line.hasPrefix(" ") || line.hasPrefix("\t") { continue }
+            // A field name is printable ASCII without spaces (RFC 5322 §2.2).
+            guard let colon = line.firstIndex(of: ":"), colon > line.startIndex,
+                  line[..<colon].utf8.allSatisfy({ (0x21...0x7E).contains($0) }) else { return false }
+            if line.lowercased().hasPrefix("content-") { hasContentField = true }
+        }
+        return hasContentField
+    }
+
     // MARK: - PGP/MIME builders (RFC 3156)
 
     /// Build a self-contained inner MIME entity from the original message's
@@ -752,7 +768,7 @@ extension GPGServiceImpl {
             // Headers are ASCII by specification: a stray byte must not hide them.
             // swiftlint:disable:next optional_data_string_conversion
             let innerHeaders = String(decoding: plaintext[..<separator.lowerBound], as: UTF8.self)
-            if innerHeaders.lowercased().contains("content-type:") {
+            if isMIMEHeaderBlock(innerHeaders) {
                 if let ct = foldedHeaderValue("content-type", in: innerHeaders) {
                     contentType = ct
                 }

@@ -679,6 +679,61 @@ final class MIMEHelpersTests: XCTestCase {
         XCTAssert(String(data: body, encoding: .utf8)?.hasPrefix("<p>quoted</p>") == true, "result=\(result.debugDescription)")
     }
 
+    private static let mimeOuter = "From: a@b\nSubject: ...\nContent-Type: multipart/encrypted; boundary=\"X\"\n\n--X"
+    private static let htmlOnlyOuter = "From: a@b\nContent-Type: text/html\n\n<p>-----BEGIN PGP MESSAGE-----<br>"
+        + "<br>AAAA<br>-----END PGP MESSAGE-----</p>"
+
+    private func reconstruct(_ original: String, _ plaintext: Data) -> (headers: String, body: String) {
+        let (headers, body) = svc.splitMessage(svc.reconstructDecryptedMessage(
+            original: Data(original.utf8), plaintext: plaintext))
+        return (headers, String(data: body, encoding: .utf8) ?? "")
+    }
+
+    func testReconstructDecryptedMessage_textMentioningAHeaderStaysWhole() {
+        for text in [
+            "Hi Bob, the server answers with Content-Type: text/html, please fix it by Friday.\n\nThanks, Alice",
+            "Hi Bob, it sends this:\nContent-Type: text/html\n\nThanks, Alice",
+            "Content-Type: text/html\nis what it sends\n\nThanks, Alice",
+            " Content-Type: text/html\n\nThanks, Alice",
+            "Hi Bob: the Content-Type: is wrong\n\nThanks, Alice",
+            "Note: see below\n\nThanks, Alice",
+        ] {
+            for original in [Self.mimeOuter, Self.htmlOnlyOuter] {
+                let (headers, body) = reconstruct(original, Data(text.utf8))
+                XCTAssertEqual(body, text)
+                XCTAssertEqual(svc.foldedHeaderValue("content-type", in: headers), "text/plain; charset=utf-8", text)
+            }
+        }
+    }
+
+    func testReconstructDecryptedMessage_headersWithoutContentType() {
+        // A missing Content-Type means text/plain (RFC 2045 5.2).
+        for eol in ["\n", "\r\n"] {
+            let entity = "Content-Transfer-Encoding: quoted-printable" + eol + eol + "caf=C3=A9"
+            for original in [Self.mimeOuter, Self.htmlOnlyOuter] {
+                let (headers, body) = reconstruct(original, Data(entity.utf8))
+                XCTAssertEqual(svc.foldedHeaderValue("content-type", in: headers), "text/plain; charset=utf-8")
+                XCTAssertEqual(svc.foldedHeaderValue("content-transfer-encoding", in: headers), "quoted-printable")
+                XCTAssertEqual(body, "caf=C3=A9")
+                XCTAssertEqual(svc.decodeQuotedPrintable(body), "café")
+            }
+        }
+    }
+
+    func testReconstructDecryptedMessage_foldedHeadersHiddenSubjectAndStrayByte() {
+        for eol in ["\n", "\r\n"] {
+            var entity = Data("X-Sender: J".utf8)
+            entity.append(0xFC)
+            entity.append(Data(["rgen", "Content-Type: text/html;", "\tcharset=utf-8; protected-headers=\"v1\"",
+                                "Subject: The real", " subject", "", "<p>Hello</p>"].joined(separator: eol).utf8))
+            let (headers, body) = reconstruct(Self.mimeOuter, entity)
+            XCTAssertEqual(svc.foldedHeaderValue("content-type", in: headers),
+                           "text/html; charset=utf-8; protected-headers=\"v1\"")
+            XCTAssertEqual(svc.foldedHeaderValue("subject", in: headers), "The real subject")
+            XCTAssertEqual(body, "<p>Hello</p>")
+        }
+    }
+
     // MARK: - reconstructDecryptedMessage (inline PGP)
 
     func testReconstructDecryptedMessage_inlinePGPShowsOnlyTheDecryptedText() throws {
