@@ -192,6 +192,20 @@ private struct PublicKeysTab: View {
     }
 
     var body: some View {
+        VStack(spacing: 0) {
+            // Not `.searchable`: its field goes into the window's toolbar, and Mail's popover has none.
+            SearchField(text: $searchText, prompt: "Filter by name or email")
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+            Divider()
+            list
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .task { await loadKeys() }
+        .refreshable { await loadKeys() }
+    }
+
+    private var list: some View {
         Group {
             if isLoading {
                 ProgressView("Loading keys…")
@@ -215,9 +229,6 @@ private struct PublicKeysTab: View {
                 }
             }
         }
-        .searchable(text: $searchText, prompt: "Filter by name or email")
-        .task { await loadKeys() }
-        .refreshable { await loadKeys() }
     }
 
     private func loadKeys() async {
@@ -230,6 +241,43 @@ private struct PublicKeysTab: View {
             errorMessage = error.localizedDescription
         }
         isLoading = false
+    }
+}
+
+private struct SearchField: NSViewRepresentable {
+    @Binding var text: String
+    let prompt: String
+
+    func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
+
+    func makeNSView(context: Context) -> NSSearchField {
+        let field = NSSearchField()
+        field.placeholderString = prompt
+        field.setAccessibilityLabel(prompt)
+        field.delegate = context.coordinator
+        // An assistive app sets the text without typing: only the action tells.
+        field.target = context.coordinator
+        field.action = #selector(Coordinator.search)
+        return field
+    }
+
+    func updateNSView(_ field: NSSearchField, context: Context) {
+        context.coordinator.text = $text
+        if field.stringValue != text { field.stringValue = text }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSSearchFieldDelegate {
+        var text: Binding<String>
+
+        init(text: Binding<String>) { self.text = text }
+
+        func controlTextDidChange(_ notification: Notification) {
+            guard let field = notification.object as? NSSearchField else { return }
+            search(field)
+        }
+
+        @objc func search(_ field: NSSearchField) { text.wrappedValue = field.stringValue }
     }
 }
 

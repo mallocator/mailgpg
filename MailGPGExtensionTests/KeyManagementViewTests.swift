@@ -120,14 +120,33 @@ final class KeyManagementViewTests: XCTestCase {
                               ("carol@", "carol@example.com"), ("caroline", "carol@example.com")] {
             try await openPublicKeys(showing: "other@example.com")
             try search(text)
-            for _ in 0..<100 where tree().contains(where: { $0.says("other@example.com") }) {
-                try await Task.sleep(for: .milliseconds(50))
-            }
+            try await waitUntilGone("other@example.com", "\(text) was not searched for")
             let shown = tree()
-            XCTAssertFalse(shown.contains { $0.says("other@example.com") }, "\(text) was not searched for")
             XCTAssertTrue(shown.contains { $0.says(found) }, "\(text) in \(shown.map(\.description))")
             window?.close()
         }
+    }
+
+    func testClearingTheSearchShowsAllKeysAgain() async throws {
+        publicKeys = [key("alice"), key("bob")]
+        try await openPublicKeys(showing: "alice@example.com")
+        try search("bob")
+        try await waitUntilGone("alice@example.com")
+        let cell = try XCTUnwrap(searchField()?.cell as? NSSearchFieldCell)
+        try XCTUnwrap(cell.cancelButtonCell).performClick(nil)
+        _ = try await element("alice@example.com")
+        XCTAssertEqual(searchField()?.stringValue, "")
+    }
+
+    func testSearchSetByAnAssistiveAppFilters() async throws {
+        publicKeys = [key("alice"), key("bob")]
+        try await openPublicKeys(showing: "alice@example.com")
+        // Assistive apps reach the field through its cell.
+        let field = try XCTUnwrap(searchField()?.cell)
+        field.setAccessibilityValue("bob")
+        _ = field.accessibilityPerformConfirm()
+        try await waitUntilGone("alice@example.com")
+        XCTAssertTrue(tree().contains { $0.says("bob@example.com") })
     }
 
     func testTabsStayInPlaceWithNothingToList() async throws {
@@ -144,7 +163,7 @@ final class KeyManagementViewTests: XCTestCase {
         XCTAssertEqual(withoutSecretKeys, withKeys, accuracy: 1, "No Secret Keys")
     }
 
-    /// From the toolbar, whose height depends on the search field, to the tabs once the layout has settled.
+    /// From the top of the panel to the tabs once the layout has settled.
     private func gapAboveTabs() async throws -> CGFloat {
         try await Task.sleep(for: .milliseconds(500))
         let window = try XCTUnwrap(window)
@@ -159,12 +178,26 @@ final class KeyManagementViewTests: XCTestCase {
         _ = try await element(address)
     }
 
+    private func waitUntilGone(_ text: String, _ message: String = "") async throws {
+        for _ in 0..<100 where tree().contains(where: { $0.says(text) }) {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertFalse(tree().contains { $0.says(text) }, message)
+    }
+
     private func search(_ text: String) throws {
-        let search = try XCTUnwrap(window?.toolbar?.items.compactMap { $0 as? NSSearchToolbarItem }.first)
-        search.beginSearchInteraction()
-        search.searchField.stringValue = text
-        NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: search.searchField)
-        search.searchField.sendAction(search.searchField.action, to: search.searchField.target)
+        let field = try XCTUnwrap(searchField(), "No search field in the panel")
+        XCTAssertTrue(try XCTUnwrap(window).makeFirstResponder(field))
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        editor.insertText(text, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+    }
+
+    /// In the panel itself: Mail shows it in a popover, which has no toolbar for a field to go into.
+    private func searchField() -> NSSearchField? {
+        func find(in view: NSView) -> NSSearchField? {
+            view as? NSSearchField ?? view.subviews.lazy.compactMap(find).first
+        }
+        return window?.contentView.flatMap(find)
     }
 }
 
