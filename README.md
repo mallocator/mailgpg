@@ -103,7 +103,8 @@ With **Only offer PGP to known correspondents** ticked in the compose panel,
 signing and encryption are offered only to addresses with **evidence of PGP
 use**:
 
-- they sent you mail carrying PGP, or an Autocrypt header
+- they sent you mail carrying PGP, or an Autocrypt header while **Attach my key
+  (Autocrypt)** is on
 - they publish a key through Web Key Directory
 - you have successfully encrypted to them before
 - you verified their key yourself in Manage Keys

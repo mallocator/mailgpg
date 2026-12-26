@@ -359,9 +359,11 @@ private struct PGPOptionsToggles: View {
 
     private static let knownOnlyHelp = """
         Signing and encryption are offered only for people who have sent you PGP \
-        mail, who publish a key through Web Key Directory, or who you have \
-        encrypted to before. Stops signed mail reaching clients that show it as a \
-        cryptic attachment, and stops encryption to keys nobody has used in years.
+        mail, who publish a key through Web Key Directory, who you have encrypted \
+        to before, or whose key you verified in Manage Keys. With "Attach my key" \
+        on, an Autocrypt header in their mail counts too. Stops signed mail \
+        reaching clients that show it as a cryptic attachment, and stops \
+        encryption to keys nobody has used in years.
         """
 
     private static let autocryptHelp = """
