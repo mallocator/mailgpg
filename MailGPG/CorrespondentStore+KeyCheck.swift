@@ -8,7 +8,6 @@ extension CorrespondentStore {
 
     private enum CheckName {
         static let keyChecks = "keyCheckedForAddress"
-        static let replacements = "replacementKeyForAddress"
     }
 
     /// How long after one check an address is due for the next.
@@ -28,17 +27,10 @@ extension CorrespondentStore {
         update(CheckName.keyChecks, for: email) { _ in date }
     }
 
-    /// The key this address's mail domain published in place of the pinned one
-    /// when last checked.
-    func replacementKey(for email: String) -> String? {
-        let fingerprint: String? = records(CheckName.replacements)[email.lowercased()]
-        return fingerprint?.isEmpty == false ? fingerprint : nil
-    }
-
     /// Record the replacement; nil when the domain publishes the pinned key.
     func recordReplacementKey(_ fingerprint: String?, for email: String) {
         // An empty string stands for none: `update` can't remove a record.
         guard fingerprint != nil || replacementKey(for: email) != nil else { return }
-        update(CheckName.replacements, for: email) { _ in fingerprint ?? "" }
+        update(Name.replacements, for: email) { _ in fingerprint ?? "" }
     }
 }

@@ -24,6 +24,8 @@ nonisolated final class CorrespondentStore: @unchecked Sendable {
         static let encryptedSends = "encryptedSendsByAddress"
         static let pgpReceived = "pgpReceivedFromAddress"
         static let wkdKeys = "wkdKeyForAddress"
+        /// Written by the host app only.
+        static let replacements = "replacementKeyForAddress"
     }
 
     private let defaults: UserDefaults?
@@ -43,6 +45,31 @@ nonisolated final class CorrespondentStore: @unchecked Sendable {
     /// Record the fingerprint now in use for this address.
     func pin(fingerprint: String, for email: String) {
         update(Name.pinnedKeys, for: email) { _ in fingerprint }
+    }
+
+    /// The key this address's mail domain published in place of the pinned one
+    /// when the host app last checked.
+    func replacementKey(for email: String) -> String? {
+        let fingerprint: String? = records(Name.replacements)[email.lowercased()]
+        return fingerprint?.isEmpty == false ? fingerprint : nil
+    }
+
+    /// The key per address out of a full `listing` of the keyring, chosen as the
+    /// helper's `lookupKey` does without asking a server: one that can encrypt,
+    /// the mail domain's replacement before the pinned one, else the pinned key
+    /// if it was revoked, to say so rather than that there is no key.
+    func localKeys(for emails: [String], in listing: [KeyInfo]) -> [String: KeyInfo] {
+        let usable = listing.filter { $0.isUsable() && $0.canEncrypt }
+        var keys = KeyInfo.keysByAddress(usable, pinned: pinnedFingerprint(for:))
+        for email in emails {
+            if let replacement = replacementKey(for: email),
+               let key = usable.first(where: { $0.fingerprint == replacement && $0.emails.contains(email) }) {
+                keys[email] = key
+            } else if keys[email] == nil, let pinned = pinnedFingerprint(for: email) {
+                keys[email] = listing.first { $0.fingerprint == pinned && $0.isRevoked }
+            }
+        }
+        return keys
     }
 
     // MARK: - Evidence that a correspondent actually uses PGP

@@ -247,7 +247,7 @@ final class HandlerIsolationTests: XCTestCase {
 
     /// Looks up bob@mgp146.invalid with encryption off, among `keys`, with
     /// `pinned` as the key last used; returns also the pin afterwards.
-    private func lookUpLocally(_ keys: [KeyInfo], pinned: String? = nil) async throws
+    private func lookUpLocally(_ keys: [KeyInfo], pinned: String? = nil, replacement: String? = nil) async throws
         -> (status: RecipientKeyStatus?, key: String?, pin: String?) {
         let address = "bob@mgp146.invalid"
         let suite = "HandlerIsolationTests.\(UUID().uuidString)"
@@ -255,6 +255,7 @@ final class HandlerIsolationTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = CorrespondentStore(defaults: defaults)
         if let pinned { store.pin(fingerprint: pinned, for: address) }
+        if let replacement { defaults.set([address: replacement], forKey: CorrespondentStore.Name.replacements) }
 
         let handler = ComposeSessionHandler()
         handler.correspondents = store
@@ -315,6 +316,20 @@ final class HandlerIsolationTests: XCTestCase {
         let verified = try await lookUpLocally([revoked, bobsKey("NEW", verified: true)], pinned: "REVOKED")
         XCTAssertEqual(verified.status, .found)
         XCTAssertEqual(verified.pin, "NEW")
+    }
+
+    /// The panel showed the pinned key as good while encryption was off, though
+    /// the mail domain publishes another one (MGP-227).
+    func testKeyTheMailDomainPublishesWinsOverThePinnedLocalKey() async throws {
+        let keys = [bobsKey("PINNED"), bobsKey("NEW")]
+        let changed = try await lookUpLocally(keys, pinned: "PINNED", replacement: "NEW")
+        XCTAssertEqual(changed.status, .keyChanged)
+        XCTAssertEqual(changed.key, "NEW")
+        XCTAssertEqual(changed.pin, "PINNED")
+
+        let deleted = try await lookUpLocally([keys[0]], pinned: "PINNED", replacement: "NEW")
+        XCTAssertEqual(deleted.status, .found)
+        XCTAssertEqual(deleted.key, "PINNED")
     }
 
     func testMessageSecurityHandlerAnswers() {

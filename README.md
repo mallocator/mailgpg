@@ -280,7 +280,9 @@ signing subkey, the message usually says that instead.
 **"The public key for these recipients is not the one used before."** The key
 for that address changed since you last wrote to them. That is what key
 substitution looks like, so confirm the new fingerprint with the person through
-another channel, then mark it verified in Manage Keys to accept it.
+another channel, then mark it verified in Manage Keys to accept it. MailGPG looks
+at the keys in your keyring again at every send, so you can then send the same
+message.
 
 **"The keys of these recipients were revoked."** The person withdrew the key, for
 example because it was lost or stolen. Ask for a new one, or turn off encryption
