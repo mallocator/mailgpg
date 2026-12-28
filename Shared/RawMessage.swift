@@ -480,6 +480,49 @@ nonisolated enum RawMessage {
         return nil
     }
 
+    // MARK: - Line endings
+
+    /// `entity` with `normalize`, which changes line endings, applied to
+    /// everything but its binary files, at every level of multipart and in
+    /// forwarded messages up to `nestingLimit`: a line break there is data.
+    static func normalizingLineEndings(in entity: Data, depth: Int = 0, with normalize: (Data) -> Data) -> Data {
+        guard depth < nestingLimit, let headersEnd = endOfHeaders(in: entity) else { return normalize(entity) }
+        let body = entity[headersEnd.upperBound...]
+        if isBinaryFile(entity) { return normalize(entity[..<headersEnd.upperBound]) + body }
+        let contentType = contentType(of: entity) ?? "text/plain"
+        let mediaType = mediaType(of: contentType)
+        var nested: [Range<Data.Index>] = []
+        if mediaType == "message/rfc822" {
+            nested = [body.startIndex..<body.endIndex]
+        } else if mediaType.hasPrefix("multipart/"), let boundary = parameter("boundary", in: contentType), !boundary.isEmpty {
+            nested = bodyPartRanges(of: body, boundary: boundary)
+        }
+        var out = Data()
+        var copied = entity.startIndex
+        for part in nested {
+            var end = part.upperBound
+            // With LF headers, a CR before the delimiter's LF is the file's last byte.
+            if entity[end...].first == UInt8(ascii: "\r"), isBinaryFile(entity[part]),
+               endOfHeaders(in: entity[part])?.count == 2 { end = entity.index(after: end) }
+            out.append(normalize(entity[copied..<part.lowerBound]))
+            out.append(normalizingLineEndings(in: entity[part.lowerBound..<end], depth: depth + 1, with: normalize))
+            copied = end
+        }
+        return out + normalize(entity[copied...])
+    }
+
+    /// Whether a part is a file sent as it is, not text Mail shows. Multiparts
+    /// and forwarded messages are labelled binary when a part in them is.
+    private static func isBinaryFile(_ part: Data) -> Bool {
+        // A part that starts with the blank line has no headers.
+        guard part.first != UInt8(ascii: "\n"), part.first != UInt8(ascii: "\r"),
+              headerValues("content-transfer-encoding", in: part).first?.lowercased() == "binary",
+              let contentType = contentType(of: part) else { return false }
+        let mediaType = mediaType(of: contentType)
+        if mediaType.hasPrefix("text/") { return isAttachment(part, contentType: contentType) }
+        return !mediaType.hasPrefix("multipart/") && mediaType != "message/rfc822"
+    }
+
     // MARK: - Content-Transfer-Encoding
 
     /// A MIME part body as bytes, decoded according to its Content-Transfer-Encoding.

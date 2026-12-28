@@ -762,7 +762,7 @@ extension GPGServiceImpl {
         // treat as text; the body is whatever charset the sender declared, and
         // round-tripping it through String would corrupt it even when it did
         // not lose it outright.
-        var bodyData = plaintext
+        var entityBody: Data?
 
         // Check whether the decrypted content is itself a complete MIME entity.
         // Its headers end at the first blank line, CRLF or LF: an entity with
@@ -777,7 +777,8 @@ extension GPGServiceImpl {
                 }
                 innerFields = contentFields(in: innerHeaders)
                 subject = foldedHeaderValue("subject", in: innerHeaders)
-                bodyData = Data(plaintext[separator.upperBound...])
+                let entity = RawMessage.normalizingLineEndings(in: plaintext) { normalizeLineEndings(in: $0, to: eol) }
+                entityBody = splitMessage(entity).body
                 log.info("decrypt: inner MIME entity detected")
             }
         }
@@ -804,7 +805,8 @@ extension GPGServiceImpl {
         // the reconstructed message has consistent endings. A mismatch (e.g. LF outer
         // headers + CRLF body from GPG output) lets splitMessage() find a \r\n\r\n
         // inside the quoted body when a reply is composed, corrupting the header split.
-        let normalizedBody = normalizeLineEndings(in: bodyData, to: eol)
+        // Binary files in a MIME entity keep their bytes.
+        let normalizedBody = entityBody ?? normalizeLineEndings(in: plaintext, to: eol)
 
         var fullMessage = Data((headers + eol + eol).utf8)
         fullMessage.append(normalizedBody)

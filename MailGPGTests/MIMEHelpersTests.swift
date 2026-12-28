@@ -745,6 +745,66 @@ final class MIMEHelpersTests: XCTestCase {
         XCTAssert(String(data: body, encoding: .utf8)?.hasPrefix("<p>quoted</p>") == true, "result=\(result.debugDescription)")
     }
 
+    // MARK: - binary files keep their bytes (MGP-219)
+
+    /// The start of a zip file, with every kind of line break in it.
+    private static let zip = Data([0x50, 0x4B, 0x0A, 0x00, 0x0D, 0x0A, 0x0D, 0xFF, 0x0A, 0x0A, 0x0D])
+
+    /// Reconstructs `plaintext` with every pairing of line endings, "\n" in the
+    /// texts standing for the line ending, and expects only those to change.
+    private func assertOnlyLineEndingsChange(_ before: String, file: Data, _ after: String, line: UInt = #line) {
+        for inner in ["\n", "\r\n"] {
+            for outer in ["\n", "\r\n"] {
+                func entity(_ eol: String) -> Data {
+                    Data(before.replacingOccurrences(of: "\n", with: eol).utf8) + file
+                        + Data(after.replacingOccurrences(of: "\n", with: eol).utf8)
+                }
+                let result = svc.reconstructDecryptedMessage(
+                    original: Data(Self.mimeOuter.replacingOccurrences(of: "\n", with: outer).utf8), plaintext: entity(inner))
+                XCTAssertEqual(svc.splitMessage(result).body, svc.splitMessage(entity(outer)).body,
+                               "\(inner.debugDescription) to \(outer.debugDescription)", line: line)
+            }
+        }
+    }
+
+    func testReconstructDecryptedMessage_binaryFileKeepsItsBytes() {
+        let file = "Content-Type: application/zip; name=a.zip\nContent-Transfer-Encoding: Binary\n\n"
+        let text = "Content-Type: text/plain\n\nHello\nBob\n"
+        // The whole entity, a part, a part of a part, and a part of a forwarded message.
+        assertOnlyLineEndingsChange(file, file: Self.zip, "")
+        let mixed = "Content-Type: multipart/mixed; boundary=B\nContent-Transfer-Encoding: binary\n\npreamble\n"
+            + "--B\n\(text)\n--B\n\(file)"
+        assertOnlyLineEndingsChange(mixed, file: Self.zip, "\n--B\n\(text)\n--B--\nepilogue\n")
+        // Without the closing delimiter the file runs to the end.
+        assertOnlyLineEndingsChange(mixed, file: Self.zip, "")
+        for wrapper in ["", "Content-Type: message/rfc822\nContent-Transfer-Encoding: binary\n\nSubject: Forwarded\n"] {
+            assertOnlyLineEndingsChange("Content-Type: multipart/mixed; boundary=A\n\n--A\n" + wrapper + mixed,
+                                        file: Self.zip, "\n--B--\n\n--A--\n")
+        }
+    }
+
+    func testReconstructDecryptedMessage_binaryTextFileKeepsItsBytes() {
+        let file = "Content-Type: text/csv\nContent-Disposition: attachment; filename=a.csv\nContent-Transfer-Encoding: binary\n\n"
+        assertOnlyLineEndingsChange("Content-Type: multipart/mixed; boundary=B\n\n--B\n" + file,
+                                    file: Data("1,2\r\n3,4\n".utf8), "\n--B--\n")
+    }
+
+    /// The message's own text is changed also when it is labelled binary, and so is any other encoding.
+    func testReconstructDecryptedMessage_otherPartsGetTheMessagesLineEndings() {
+        let parts = ["Content-Type: text/plain\nContent-Transfer-Encoding: binary"]
+            + ["", "7bit", "8bit", "quoted-printable", "base64"].map {
+                "Content-Type: application/zip; name=a.zip" + ($0.isEmpty ? "" : "\nContent-Transfer-Encoding: \($0)")
+            }
+        for part in parts {
+            let entity = part + "\n\nQUJD\nREVG\n"
+            assertOnlyLineEndingsChange(entity, file: Data(), "")
+            assertOnlyLineEndingsChange("Content-Type: multipart/mixed; boundary=B\n\n--B\n" + entity, file: Data(), "\n--B--\n")
+        }
+        // No headers: the text only looks like some.
+        assertOnlyLineEndingsChange("Content-Type: multipart/mixed; boundary=B\n\n--B\n\nContent-Type: application/zip\n"
+                                    + "Content-Transfer-Encoding: binary\n\nHello\n", file: Data(), "\n--B--\n")
+    }
+
     private static let mimeOuter = "From: a@b\nSubject: ...\nContent-Type: multipart/encrypted; boundary=\"X\"\n\n--X"
     private static let htmlOnlyOuter = "From: a@b\nContent-Type: text/html\n\n<p>-----BEGIN PGP MESSAGE-----<br>"
         + "<br>AAAA<br>-----END PGP MESSAGE-----</p>"

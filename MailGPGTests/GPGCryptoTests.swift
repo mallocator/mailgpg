@@ -421,6 +421,24 @@ final class GPGCryptoTests: XCTestCase {
         return (try XCTUnwrap(plain), status)
     }
 
+    /// MGP-219: a zip sent as binary lost its line-break bytes.
+    func testDecryptPGPMIME_binaryFileInsideKeepsItsBytes() throws {
+        let zip = Data([0x50, 0x4B, 0x0A, 0x00, 0x0D, 0x0A, 0x0D, 0xFF, 0x0A])
+        let entity = Data(("Content-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\nContent-Type: text/plain\r\n\r\nHello\r\nBob"
+            + "\r\n--B\r\nContent-Type: application/zip\r\nContent-Transfer-Encoding: binary\r\n\r\n").utf8)
+            + zip + Data("\r\n--B--\r\n".utf8)
+        let (ciphertext, stderr, code) = try homedir.run(
+            ["--trust-model", "always", "--armor", "--encrypt", "--recipient", homedir.fingerprint], input: entity)
+        XCTAssertEqual(code, 0, "gpg encrypt failed: \(stderr)")
+        let head = "Subject: Zip\nContent-Type: multipart/encrypted; "
+            + "protocol=\"application/pgp-encrypted\"; boundary=\"BOUND\"\n\n"
+            + "--BOUND\nContent-Type: application/pgp-encrypted\n\nVersion: 1\n\n"
+            + "--BOUND\nContent-Type: application/octet-stream\n\n"
+        let (plain, _) = try decrypt(Data(head.utf8) + ciphertext + Data("\n--BOUND--\n".utf8))
+        let parts = RawMessage.bodyParts(of: svc.splitMessage(plain).body, boundary: "B")
+        XCTAssertEqual(parts.map { svc.splitMessage($0).body }, [Data("Hello\nBob".utf8), zip])
+    }
+
     /// Decrypting an inline-PGP message kept only its text: `report.pdf.pgp`
     /// was gone from the decrypted view.
     func testDecryptInlinePGP_keepsTheDecryptedAttachment() throws {

@@ -328,7 +328,8 @@ block, or in another part of the mail such as a mailing list's footer, is left
 out of the decrypted mail, where it would look encrypted too: a banner says so,
 and View > Message > Raw Source has the text; readable mail with an
 encrypted attachment or a forwarded encrypted mail is shown as it is, with the
-attachment still encrypted, instead of only the decrypted attachment; an
+attachment still encrypted, instead of only the decrypted attachment; a file
+sent as binary inside an encrypted mail opens unchanged; an
 encrypted message that cannot be decrypted says why instead of showing the raw
 block; a PGP message that is signed but not encrypted shows its text also when
 the signer's key is missing; a small message that unpacks to over 256 MB ends in an error instead of
