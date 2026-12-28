@@ -146,8 +146,8 @@ nonisolated enum RawMessage {
             guard let boundary = parameter("boundary", in: contentType), !boundary.isEmpty,
                   let headersEnd = endOfHeaders(in: entity) else { return [] }
             let parts = bodyParts(of: entity[headersEnd.upperBound...], boundary: boundary)
-            if let version = parts.firstIndex(where: isVersionPart),
-               entity.range(of: inlineMessageMarker) != nil || parts[(version + 1)...].contains(where: holdsCiphertext) {
+            if parts.contains(where: isVersionPart),
+               entity.range(of: inlineMessageMarker) != nil || ciphertextPart(in: parts) != nil {
                 return [OwnPart(entity: entity, mediaType: mediaType, isArmored: true, isBlank: false)]
             }
             return parts.flatMap { ownParts(of: $0, depth: depth + 1) }
@@ -165,6 +165,14 @@ nonisolated enum RawMessage {
     /// clients label an encrypted file with that type.
     static func isVersionPart(_ part: Data) -> Bool {
         mediaType(of: contentType(of: part) ?? "") == versionPartType && !holdsCiphertext(part)
+    }
+
+    /// The encrypted part of PGP/MIME, headers included: the first one after the
+    /// version part that holds an OpenPGP message, else the last one before it,
+    /// as some senders swap the two. Nil without a version part.
+    static func ciphertextPart(in parts: [Data]) -> Data? {
+        guard let version = parts.firstIndex(where: isVersionPart) else { return nil }
+        return parts[(version + 1)...].first(where: holdsCiphertext) ?? parts[..<version].last(where: holdsCiphertext)
     }
 
     /// Whether a part's body, decoded when it is base64, is an OpenPGP message:
@@ -250,10 +258,11 @@ nonisolated enum RawMessage {
         }
         parts.removeAll { isBlank($0, depth: depth + 1) }
         // PGP/MIME, whatever the multipart's own type says.
-        if parts.count == 2, isVersionPart(parts[0]) {
-            let mediaType = mediaType(of: contentType(of: parts[1]) ?? "text/plain")
+        if parts.count == 2, let version = parts.firstIndex(where: isVersionPart) {
+            let encrypted = parts[1 - version]
+            let mediaType = mediaType(of: contentType(of: encrypted) ?? "text/plain")
             let isReadable = ["text/", "message/", "multipart/"].contains(where: mediaType.hasPrefix)
-            return isReadable ? loneArmor(in: parts[1]) != nil : holdsCiphertext(parts[1])
+            return isReadable ? loneArmor(in: encrypted) != nil : holdsCiphertext(encrypted)
         }
         // The parts of multipart/alternative are one text in several forms.
         let isAlternative = mediaType(of: contentType(of: entity) ?? "") == "multipart/alternative"

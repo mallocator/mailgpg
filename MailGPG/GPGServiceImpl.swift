@@ -444,15 +444,17 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol, Sendable {
 
     // MARK: - Incoming
 
+    /// Keeps reading mail from looking up a signer's key, or importing the one
+    /// a signature carries, where gpg.conf turns either on.
+    private static let noAutomaticKeys = ["--no-auto-key-retrieve", "--no-auto-key-import"]
+
     func decrypt(data: Data,
                  reply: @escaping (Data?, Data?, Error?) -> Void) {
         do {
             if gnupgHome == nil { try GPGAgent.ensureRunning() }
             let payload = extractPGPPayload(from: data)
-            // --no-auto-key-retrieve here and in verify: a gpg.conf with
-            // auto-key-retrieve would look up an unknown signer key on its own.
             let (plaintext, _, statusText, code) = try gpgWithStatus(
-                ["--decrypt", "--batch", "--yes", "--no-auto-key-retrieve"],
+                ["--decrypt", "--batch", "--yes"] + Self.noAutomaticKeys,
                 input: payload, outputLimit: decryptedSizeLimit)
             // GPG exits non-zero (2) when the embedded signature can't be
             // verified (e.g. sender's public key not in keychain), even though
@@ -546,7 +548,7 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol, Sendable {
         var remaining = sizeLimit
         for attachment in encryptedAttachments(in: data, excluding: body) {
             let (plaintext, _, statusText, _) = try gpgWithStatus(
-                ["--decrypt", "--batch", "--yes", "--no-auto-key-retrieve"],
+                ["--decrypt", "--batch", "--yes"] + Self.noAutomaticKeys,
                 input: attachment.payload, outputLimit: remaining)
             remaining -= plaintext.count
             // DECRYPTION_OKAY, not the exit code: gpg exits 2 on a missing
@@ -594,7 +596,7 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol, Sendable {
             }
 
             let (_, _, statusText, _) = try gpgWithStatus(
-                ["--verify", "--batch", "--no-auto-key-retrieve", sigURL.path, "-"],
+                ["--verify", "--batch"] + Self.noAutomaticKeys + [sigURL.path, "-"],
                 input: data)
             if let reason = verificationFailure(status: statusText) {
                 log.error("verify: gpg stopped before checking the signature")

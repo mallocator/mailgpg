@@ -547,10 +547,11 @@ extension GPGServiceImpl {
         if let ct = foldedHeaderValue("content-type", in: headers),
            ct.lowercased().contains("multipart/encrypted"),
            let boundary = headerParameters(in: ct)["boundary"] {
-            // The version part, then the encrypted part.
+            // The version part, then the encrypted part; some senders swap them.
             let parts = RawMessage.bodyParts(of: messageBody, boundary: boundary)
             if parts.count >= 2 {
-                let encPart = parts[1]
+                let isSwapped = RawMessage.isVersionPart(parts[1]) && !RawMessage.isVersionPart(parts[0])
+                let encPart = parts[isSwapped ? 0 : 1]
                 // A part without headers starts with the blank line; the
                 // armour's own blank line after BEGIN does not end headers.
                 for blankLine in ["\n", "\r\n"] where encPart.starts(with: Data(blankLine.utf8)) {
@@ -595,16 +596,13 @@ extension GPGServiceImpl {
         return data
     }
 
-    /// The encrypted part of PGP/MIME, headers included: the first one after the
-    /// version part that holds an OpenPGP message. Nil when `entity` is not a
-    /// multipart with those two. The multipart's own type does not count.
+    /// `RawMessage.ciphertextPart` of a multipart, whose own type does not count.
+    /// Nil when `entity` is not a multipart with the version and encrypted parts.
     private func pgpMIMECiphertextPart(in entity: Data) -> Data? {
         guard let contentType = RawMessage.contentType(of: entity), RawMessage.mediaType(of: contentType).hasPrefix("multipart/"),
               let boundary = RawMessage.parameter("boundary", in: contentType), !boundary.isEmpty,
               let headersEnd = RawMessage.endOfHeaders(in: entity) else { return nil }
-        let parts = RawMessage.bodyParts(of: entity[headersEnd.upperBound...], boundary: boundary)
-        guard let version = parts.firstIndex(where: RawMessage.isVersionPart) else { return nil }
-        return parts[(version + 1)...].first(where: RawMessage.holdsCiphertext)
+        return RawMessage.ciphertextPart(in: RawMessage.bodyParts(of: entity[headersEnd.upperBound...], boundary: boundary))
     }
 
     /// The attachments of an inline-PGP message that are encrypted on their
