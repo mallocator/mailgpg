@@ -71,10 +71,8 @@ actor GPGService {
 
     // MARK: - XPC calls
 
-    /// One XPC call whose await always finishes: the proxy is made per call, and
-    /// its error handler fails the call when NSXPC drops the reply block.
     private func call<T: Sendable>(_ send: (GPGXPCProtocol, OneShotRelay<T>) -> Void) async throws -> T {
-        try await withXPCReply(proxy: connection.proxy(onError:), send)
+        try await connection.call(send)
     }
 
     /// A call that changes the keyring or its trust. Every one goes through here:

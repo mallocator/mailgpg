@@ -20,6 +20,13 @@ private nonisolated final class PingHost: NSObject, NSXPCListenerDelegate, PingH
     private var dying: NSXPCConnection?
     private var dropsAfter: Int
     private var held: [(String?, Error?) -> Void] = []
+    private var _refusal: NSError?
+
+    /// When set, every ping is answered with this error.
+    var refusal: NSError? {
+        get { lock.withLock { _refusal } }
+        set { lock.withLock { _refusal = newValue } }
+    }
 
     init(dropsAfter: Int = 0) {
         self.dropsAfter = dropsAfter
@@ -46,7 +53,7 @@ private nonisolated final class PingHost: NSObject, NSXPCListenerDelegate, PingH
             return held.count == dropsAfter
         }
         switch drop {
-        case nil: reply("ok", nil)
+        case nil: if let refusal { reply(nil, refusal) } else { reply("ok", nil) }
         case true?: current?.invalidate()
         case false?: break
         }
@@ -58,9 +65,16 @@ private nonisolated final class Recorder: @unchecked Sendable {
     private let lock = NSLock()
     private var _connections: [NSXPCConnection] = []
     private var _reported: [Bool] = []
+    private var _hostIsReachable = true
 
     var connections: [NSXPCConnection] { lock.withLock { _connections } }
     var reported: [Bool] { lock.withLock { _reported } }
+
+    /// Whether new connections lead to the host, or to a service that doesn't exist.
+    var hostIsReachable: Bool {
+        get { lock.withLock { _hostIsReachable } }
+        set { lock.withLock { _hostIsReachable = newValue } }
+    }
 
     func add(_ connection: NSXPCConnection) { lock.withLock { _connections.append(connection) } }
     func report(_ available: Bool) { lock.withLock { _reported.append(available) } }
@@ -76,7 +90,9 @@ final class GPGServiceConnectionTests: XCTestCase {
         let host = PingHost(dropsAfter: calls)
         let recorder = Recorder()
         client = GPGServiceConnection(retryDelay: .milliseconds(50)) {
-            let connection = NSXPCConnection(listenerEndpoint: host.listener.endpoint)
+            let connection = recorder.hostIsReachable
+                ? NSXPCConnection(listenerEndpoint: host.listener.endpoint)
+                : NSXPCConnection(machServiceName: "net.pyxzl.mailgpg.tests.no-such-service")
             recorder.add(connection)
             return connection
         }
@@ -86,9 +102,13 @@ final class GPGServiceConnectionTests: XCTestCase {
     }
 
     override func tearDown() {
+        tearDownConnections()
+        super.tearDown()
+    }
+
+    private func tearDownConnections() {
         recorder?.connections.forEach { $0.invalidate() }
         host?.listener.invalidate()
-        super.tearDown()
     }
 
     private func ping() async throws -> String {
@@ -97,7 +117,7 @@ final class GPGServiceConnectionTests: XCTestCase {
 
     private static func ping(_ client: GPGServiceConnection) async throws -> String {
         try await Task.detached {
-            try await withXPCReply(proxy: client.proxy(onError:)) { proxy, relay in
+            try await client.call { proxy, relay in
                 proxy.ping { version, error in
                     if let error { relay.resume(throwing: error); return }
                     relay.resume(returning: version ?? "")
@@ -198,5 +218,75 @@ final class GPGServiceConnectionTests: XCTestCase {
         let answer = try await ping()
         XCTAssertEqual(answer, "ok")
         XCTAssertEqual(recorder.connections.count, 2)
+    }
+
+    /// Waits until `connections` were made and the last one is gone, then
+    /// several retry delays more: any reconnect that was scheduled has run.
+    private func assertReconnectsStop(after connections: Int, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let recorder = recorder!
+        try await waitUntil { recorder.reported.count >= 2 * connections }
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(recorder.connections.count, connections, file: file, line: line)
+        XCTAssertEqual(recorder.reported.last, false, file: file, line: line)
+    }
+
+    private func assertPingFails(file: StaticString = #filePath, line: UInt = #line) async {
+        do {
+            _ = try await ping()
+            XCTFail("the host app can't be reached", file: file, line: line)
+        } catch {
+            XCTAssertEqual(GPGServiceConnection.availability(afterFailedPing: error), .hostAppNotRunning, file: file, line: line)
+        }
+    }
+
+    /// A helper that can't be reached invalidates every connection. After three
+    /// reconnects only a new call tries again, and it works once the helper is back.
+    func testUnreachableHostAppStopsReconnectsUntilTheNextCall() async throws {
+        start()
+        recorder.hostIsReachable = false
+        await assertPingFails()
+        try await assertReconnectsStop(after: 4)
+
+        await assertPingFails()
+        try await assertReconnectsStop(after: 8)
+
+        recorder.hostIsReachable = true
+        let answer = try await ping()
+        XCTAssertEqual(answer, "ok")
+        XCTAssertEqual(recorder.connections.count, 9)
+        XCTAssertEqual(recorder.reported.last, true)
+    }
+
+    /// Reconnecting alone doesn't restart the count, even when the host app is there.
+    func testReconnectsWithoutAnAnswerUseUpTheLimit() async throws {
+        start()
+        _ = try await ping()
+        let recorder = recorder!
+        for made in 1...4 {
+            try await waitUntil { recorder.reported.count >= 2 * made - 1 }
+            recorder.connections.last?.invalidate()
+        }
+        try await assertReconnectsStop(after: 4)
+    }
+
+    /// Each outage the host app came back from has its own three reconnects. An
+    /// error is an answer too.
+    func testAnswerRestartsTheCount() async throws {
+        for refusal in [nil, GPGXPCError.make(.gpgNotFound)] {
+            start()
+            host.refusal = refusal
+            let recorder = recorder!
+            _ = try? await ping()
+            for made in 1...6 {
+                try await waitUntil { recorder.reported.count >= 2 * made - 1 }
+                _ = try? await ping()
+                XCTAssertEqual(recorder.connections.count, made)
+                XCTAssertEqual(recorder.reported.last, true)
+                recorder.connections.last?.invalidate()
+            }
+            try await waitUntil { recorder.reported.count >= 13 }
+            XCTAssertEqual(recorder.connections.count, 7)
+            tearDownConnections()
+        }
     }
 }
