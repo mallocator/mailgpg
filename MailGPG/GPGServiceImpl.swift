@@ -122,6 +122,71 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol, Sendable {
         keyserversOverride ?? Self.defaults?.stringArray(forKey: "keyservers") ?? []
     }
 
+    // MARK: - Passphrase prompts
+
+    /// gpg needs a passphrase and was not allowed to ask for it.
+    private struct PromptNeeded: Error {}
+
+    /// Runs the decrypts and signatures, without a prompt. XPC delivers a
+    /// connection's next call only once the last one returned, so in the call
+    /// itself one would hold up all other mail. `verify` stays there: it uses
+    /// no secret key, so it never waits for a prompt.
+    ///
+    /// While a prompt is open, gpg-agent lets a request for another locked key
+    /// wait up to 60 s before it refuses. Mail asks for one message at a time,
+    /// for up to 60 s, so such requests take one or two of the six places.
+    /// More places would cost threads: each call blocks up to four of the pool
+    /// that also reads gpg's output (its own and the three in `run`), as do the
+    /// four `networkLookups`, and macOS stops adding threads at about 64.
+    private static let mailCalls: OperationQueue = {
+        let queue = OperationQueue()
+        queue.qualityOfService = .userInitiated
+        queue.maxConcurrentOperationCount = 6
+        return queue
+    }()
+
+    /// Runs the calls that can prompt, one at a time: an unanswered prompt then
+    /// blocks the threads of one call, however many wait behind it. Side by side
+    /// they gain nothing: gpg-agent shows one prompt at a time, and after 60 s
+    /// fails those that wait for it. In a row, the next one finds the passphrase
+    /// you just entered in the agent's cache.
+    private static let promptingCalls: OperationQueue = {
+        let queue = OperationQueue()
+        queue.qualityOfService = .userInitiated
+        queue.maxConcurrentOperationCount = 1
+        return queue
+    }()
+
+    /// Returns at once and runs `call` without allowing a prompt. If it throws
+    /// because it needs one, runs it again, allowed to ask, once no other prompt is open.
+    private func answer(_ call: @escaping (_ mayPrompt: Bool) throws(PromptNeeded) -> Void) {
+        // Each call uses only its own arguments, and XPC takes a reply on any thread.
+        nonisolated(unsafe) let call = call
+        Self.mailCalls.addOperation {
+            do {
+                try call(false)
+            } catch {
+                self.answerWithPrompt { try? call(true) }
+            }
+        }
+    }
+
+    /// Returns at once and runs `call`, which may prompt, once no other prompt is open.
+    func answerWithPrompt(_ call: @escaping () -> Void) {
+        nonisolated(unsafe) let call = call
+        Self.promptingCalls.addOperation { call() }
+    }
+
+    /// `gpgWithStatus` for a command that uses a secret key or a password.
+    /// Throws `PromptNeeded` instead of prompting unless `mayPrompt`.
+    private func gpgWithSecret(_ args: [String], input: Data, outputLimit: Int = .max, mayPrompt: Bool)
+        throws -> (stdout: Data, stderr: String, status: String, exitCode: Int32) {
+        let result = try gpgWithStatus((mayPrompt ? [] : ["--pinentry-mode", "error"]) + args,
+                                       input: input, outputLimit: outputLimit)
+        if !mayPrompt, failedOnSecret(status: result.status) { throw PromptNeeded() }
+        return result
+    }
+
     // MARK: - Subprocess helper
 
     /// Runs the GPG binary with `args`, optionally piping `input` to stdin.
@@ -335,6 +400,13 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol, Sendable {
 
     func sign(data: Data, signerKeyID: String,
               reply: @escaping (Data?, Error?) -> Void) {
+        answer { mayPrompt throws(PromptNeeded) in
+            try self.sign(data: data, signerKeyID: signerKeyID, mayPrompt: mayPrompt, reply: reply)
+        }
+    }
+
+    private func sign(data: Data, signerKeyID: String, mayPrompt: Bool,
+                      reply: (Data?, Error?) -> Void) throws(PromptNeeded) {
         log.info("sign: dataSize=\(data.count)")
         do {
             // Full fingerprint only. A short key ID is 8 hex digits, which is
@@ -356,10 +428,10 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol, Sendable {
             // Mail.app compatibility) — SMTP transport restores the CRLF.
             let signedPartData = normalizeLineEndings(in: signedPart, to: "\r\n")
             log.info("sign: signed part size=\(signedPartData.count) bytes (CRLF canonical), invoking gpg --detach-sign…")
-            let (sigData, stderr, status, code) = try gpgWithStatus(
-                ["--detach-sign", "--armor", "--batch", "--yes",
+            let (sigData, stderr, status, code) = try gpgWithSecret(
+                ["--detach-sign", "--armor", "--batch", "--yes", "--no-textmode",
                  "--local-user", signerKeyID],
-                input: signedPartData)
+                input: signedPartData, mayPrompt: mayPrompt)
             if code == 0 {
                 log.info("sign: succeeded, sig size=\(sigData.count) bytes")
                 reply(buildSignedMessage(original: data, signedPart: signedPart, signature: sigData,
@@ -369,10 +441,31 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol, Sendable {
                 throw GPGXPCError.make(.gpgFailed,
                     message: sendFailure(status: status, stderr: stderr, exitCode: code))
             }
+        } catch let needed as PromptNeeded {
+            throw needed
         } catch {
             Self.logNSError(error as NSError, prefix: "sign: error")
             reply(nil, error as NSError)
         }
+    }
+
+    /// The options `encrypt` and `signAndEncrypt` share. The message goes to
+    /// these keys only and keeps its bytes, whatever gpg.conf says.
+    private func encryptionOptions(visible: [String], hidden: [String]) -> [String] {
+        // --trust-model always: don't prompt about key trust during batch operations.
+        // gpg still refuses revoked and expired keys.
+        // --no-encrypt-to covers encrypt-to and hidden-encrypt-to, which would
+        // add a recipient, name a Bcc one or stop the send over a missing key.
+        var options = ["--armor", "--batch", "--yes", "--trust-model", "always",
+                       "--no-encrypt-to", "--no-textmode"]
+        for fp in visible {
+            // Nothing switches encrypt-to-default-key off. gpg takes the first
+            // default key whose secret key is here, the command line's before
+            // gpg.conf's: the sender's own copy's key, a recipient anyway.
+            options += ["--recipient", fp, "--default-key", fp]
+        }
+        for fp in hidden { options += ["--hidden-recipient", fp] }
+        return options
     }
 
     func encrypt(data: Data, recipientFingerprints: [String],
@@ -388,13 +481,8 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol, Sendable {
             if gnupgHome == nil { try GPGAgent.ensureRunning() }
             let (rawHeaders, body) = splitMessage(data)
             let innerMIME = buildInnerMIMEEntity(rawHeaders: rawHeaders, body: body)
-            // --trust-model always: don't prompt about key trust during batch operations.
-            // gpg still refuses revoked and expired keys.
-            // Each recipient gets a --recipient argument.
-            var args = ["--encrypt", "--armor", "--batch", "--yes",
-                        "--trust-model", "always"]
-            for fp in recipientFingerprints { args += ["--recipient", fp] }
-            for fp in hiddenRecipientFingerprints { args += ["--hidden-recipient", fp] }
+            let args = ["--encrypt"] + encryptionOptions(
+                visible: recipientFingerprints, hidden: hiddenRecipientFingerprints)
             let (encData, stderr, status, code) = try gpgWithStatus(args, input: innerMIME)
             guard code == 0 else {
                 log.error("encrypt: gpg failed with exit=\(code)")
@@ -411,6 +499,16 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol, Sendable {
                         recipientFingerprints: [String],
                         hiddenRecipientFingerprints: [String],
                         reply: @escaping (Data?, Error?) -> Void) {
+        answer { mayPrompt throws(PromptNeeded) in
+            try self.signAndEncrypt(data: data, signerKeyID: signerKeyID, recipientFingerprints: recipientFingerprints,
+                                    hiddenRecipientFingerprints: hiddenRecipientFingerprints,
+                                    mayPrompt: mayPrompt, reply: reply)
+        }
+    }
+
+    private func signAndEncrypt(data: Data, signerKeyID: String, recipientFingerprints: [String],
+                                hiddenRecipientFingerprints: [String], mayPrompt: Bool,
+                                reply: (Data?, Error?) -> Void) throws(PromptNeeded) {
         do {
             let signerKeyID = try validatedKeyIdentifier(
                 signerKeyID, fieldName: "signer key ID", allowShort: false)
@@ -425,18 +523,18 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol, Sendable {
             let innerMIME = buildInnerMIMEEntity(rawHeaders: rawHeaders, body: body)
             // --sign --encrypt in one pass: the signature is embedded inside
             // the encrypted envelope, so the recipient can verify after decrypting.
-            var args = ["--sign", "--encrypt", "--armor", "--batch", "--yes",
-                        "--trust-model", "always", "--local-user", signerKeyID]
-            for fp in recipientFingerprints { args += ["--recipient", fp] }
-            for fp in hiddenRecipientFingerprints { args += ["--hidden-recipient", fp] }
+            let args = ["--sign", "--encrypt", "--local-user", signerKeyID] + encryptionOptions(
+                visible: recipientFingerprints, hidden: hiddenRecipientFingerprints)
             log.info("signAndEncrypt: invoking gpg for \(recipientFingerprints.count) recipient(s), \(hiddenRecipientFingerprints.count) hidden")
-            let (encData, stderr, status, code) = try gpgWithStatus(args, input: innerMIME)
+            let (encData, stderr, status, code) = try gpgWithSecret(args, input: innerMIME, mayPrompt: mayPrompt)
             guard code == 0 else {
                 log.error("signAndEncrypt: gpg failed with exit=\(code)")
                 throw GPGXPCError.make(.gpgFailed,
                     message: sendFailure(status: status, stderr: stderr, exitCode: code))
             }
             reply(buildEncryptedMessage(original: data, encrypted: encData), nil)
+        } catch let needed as PromptNeeded {
+            throw needed
         } catch {
             reply(nil, error as NSError)
         }
@@ -450,12 +548,19 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol, Sendable {
 
     func decrypt(data: Data,
                  reply: @escaping (Data?, Data?, Error?) -> Void) {
+        answer { mayPrompt throws(PromptNeeded) in
+            try self.decrypt(data: data, mayPrompt: mayPrompt, reply: reply)
+        }
+    }
+
+    private func decrypt(data: Data, mayPrompt: Bool,
+                         reply: (Data?, Data?, Error?) -> Void) throws(PromptNeeded) {
         do {
             if gnupgHome == nil { try GPGAgent.ensureRunning() }
             let payload = extractPGPPayload(from: data)
-            let (plaintext, _, statusText, code) = try gpgWithStatus(
+            let (plaintext, _, statusText, code) = try gpgWithSecret(
                 ["--decrypt", "--batch", "--yes"] + Self.noAutomaticKeys,
-                input: payload, outputLimit: decryptedSizeLimit)
+                input: payload, outputLimit: decryptedSizeLimit, mayPrompt: mayPrompt)
             // GPG exits non-zero (2) when the embedded signature can't be
             // verified (e.g. sender's public key not in keychain), even though
             // decryption itself succeeded. Treat DECRYPTION_OKAY as the
@@ -486,8 +591,10 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol, Sendable {
             let reconstructed = reconstructDecryptedMessage(
                 original: data, plaintext: plaintext,
                 attachments: try decryptedAttachments(of: data, body: payload, bodyStatus: status,
-                                                      sizeLimit: decryptedSizeLimit - plaintext.count))
+                                                      sizeLimit: decryptedSizeLimit - plaintext.count, mayPrompt: mayPrompt))
             reply(reconstructed, try xpcEncode(enrichFromKeyring(status)), nil)
+        } catch let needed as PromptNeeded {
+            throw needed
         } catch is GPGLocatorError {
             reply(nil, nil, Self.gpgNotFoundError())
         } catch {
@@ -525,7 +632,8 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol, Sendable {
     /// Throws when the attachments, also those left out, decrypt to more than
     /// `sizeLimit` bytes together.
     private func decryptedAttachments(of data: Data, body: Data,
-                                      bodyStatus: SecurityStatus, sizeLimit: Int) throws -> [(filename: String, data: Data)] {
+                                      bodyStatus: SecurityStatus, sizeLimit: Int,
+                                      mayPrompt: Bool) throws -> [(filename: String, data: Data)] {
         let signedLikeTheText: (SecurityStatus) -> Bool
         switch bodyStatus {
         case .encrypted(let bodySigners):
@@ -547,9 +655,9 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol, Sendable {
         var kept: [(filename: String, data: Data)] = []
         var remaining = sizeLimit
         for attachment in encryptedAttachments(in: data, excluding: body) {
-            let (plaintext, _, statusText, _) = try gpgWithStatus(
+            let (plaintext, _, statusText, _) = try gpgWithSecret(
                 ["--decrypt", "--batch", "--yes"] + Self.noAutomaticKeys,
-                input: attachment.payload, outputLimit: remaining)
+                input: attachment.payload, outputLimit: remaining, mayPrompt: mayPrompt)
             remaining -= plaintext.count
             // DECRYPTION_OKAY, not the exit code: gpg exits 2 on a missing
             // signer key, and 0 on a signed literal that was never encrypted.

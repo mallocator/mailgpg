@@ -60,7 +60,7 @@ final class EncryptedAttachmentTests: XCTestCase {
     private func assertDecrypts(_ message: Data, with homedir: TempGPGHomedir, _ name: String, line: UInt = #line) {
         XCTAssertTrue(RawMessage.pgpContent(of: message).isEncrypted, name, line: line)
         var result: (Data?, Data?, Error?)
-        GPGServiceImpl(gnupgHome: homedir.path).decrypt(data: message) { result = ($0, $1, $2) }
+        GPGServiceImpl(gnupgHome: homedir.path).decryptAndWait(data: message) { result = ($0, $1, $2) }
         XCTAssertNil(result.2, name, line: line)
         let shown = result.0.flatMap { String(data: $0, encoding: .utf8) } ?? ""
         XCTAssertTrue(shown.contains("Secret body"), "\(name): \(shown)", line: line)

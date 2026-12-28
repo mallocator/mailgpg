@@ -597,6 +597,72 @@ final class MIMEHelpersTests: XCTestCase {
         XCTAssertTrue(part.count > body.count, "Headers should precede the body")
     }
 
+    // MARK: - file attachments keep their bytes (MGP-211)
+
+    /// Mail writes a CRLF file as quoted-printable with "=0D" and a local LF.
+    /// Signing and SMTP make that LF a CRLF, which decoded to CR CR LF.
+    func testFileAttachmentKeepsItsBytesWithLFAndCRLF() throws {
+        let csv = "Content-Type: text/csv;\n\tname=\"data.csv\"\nContent-Disposition: inline\n"
+            + "Content-Transfer-Encoding: quoted-printable\n\n" + String(repeating: "1,Gr=C3=BC=C3=9Fe=0D\n", count: 51)
+        let headers = "From: a\nContent-Type: multipart/mixed; boundary=B"
+        let body = Data("--B\n\(csv)\n--B--\n".utf8)
+        let original = Data(String(repeating: "1,Grüße\r\n", count: 51).utf8)
+
+        let signed = svc.buildSignedPart(rawHeaders: headers, body: body)
+        XCTAssertFalse(signed.contains(0x0D), "Mail gets the line endings it gave us")
+        for entity in [signed, svc.buildInnerMIMEEntity(rawHeaders: headers, body: body)] {
+            for sent in [entity, svc.normalizeLineEndings(in: entity, to: "\r\n")] {
+                let part = try XCTUnwrap(RawMessage.bodyParts(of: svc.splitMessage(sent).body, boundary: "B").first)
+                let (fields, encoded) = svc.splitMessage(part)
+                XCTAssertEqual(RawMessage.contentType(of: part), "text/csv; name=\"data.csv\"")
+                XCTAssertTrue(encoded.split(separator: 0x0A).allSatisfy { $0.count <= 77 }, "76 characters and a CR")
+                XCTAssertEqual(RawMessage.decodedTransferData(
+                    encoded, encoding: svc.foldedHeaderValue("content-transfer-encoding", in: fields)), original)
+            }
+        }
+    }
+
+    /// A mail that is one attachment has its Content-* fields in the message's own headers.
+    func testMailThatIsOneAttachmentKeepsItsBytes() {
+        let headers = "From: a\nContent-Type: text/plain\nContent-Transfer-Encoding: Quoted-Printable\n"
+            + "Content-Disposition: attachment; filename=a.txt"
+        let part = svc.buildSignedPart(rawHeaders: headers, body: Data("a=0D\n".utf8))
+        XCTAssertEqual(String(data: part, encoding: .utf8),
+                       "Content-Type: text/plain\nContent-Disposition: attachment; filename=a.txt\n"
+                       + "Content-Transfer-Encoding: base64\n\nYQ0K")
+    }
+
+    func testNestedFileAttachmentIsTheOnlyChange() {
+        let headers = "From: a\r\nContent-Type: multipart/mixed; boundary=outer"
+        let before = "preamble\r\n--outer\r\nContent-Type: multipart/mixed; boundary=\"inner\"\r\n\r\n--inner\r\n"
+            + "Content-Type: text/plain\r\nContent-Disposition: attachment; filename=\u{FC}.txt\r\nContent-Transfer-Encoding: "
+        let after = "\r\n--inner--\r\n\r\n--outer--\r\nepilogue"
+        let part = svc.buildSignedPart(
+            rawHeaders: headers, body: Data((before + "quoted-printable\r\n\r\nA=\r\n=FF\r\nB" + after).utf8))
+        let expected = before + "base64\r\n\r\n" + Data([0x41, 0xFF, 0x0D, 0x0A, 0x42]).base64EncodedString() + after
+        XCTAssertEqual(svc.splitMessage(part).body, Data(expected.utf8))
+    }
+
+    func testOtherPartsStayByteForByte() {
+        let text = "Content-Type: text/plain\nContent-Transfer-Encoding: quoted-printable\n\nBody=0D\n"
+        let file = "Content-Disposition: attachment; filename=a.txt\n"
+        let quotedFile = file + "Content-Transfer-Encoding: quoted-printable\n\nfile=0D\n"
+        let parts = [
+            text,
+            file + "Content-Transfer-Encoding: base64\n\nQUJD",
+            // Not valid quoted-printable: decoding it could lose the byte.
+            quotedFile + "\u{FC}",
+            // No headers: the text only looks like some.
+            "\n" + quotedFile
+        ] + ["signed", "encrypted"].map {
+            "Content-Type: multipart/\($0); boundary=S\n\n--S\n\(quotedFile)\n--S--"
+        }
+        let body = Data((parts.map { "--B\n\($0)\n" }.joined() + "--B--\n").utf8)
+        let headers = "Content-Type: multipart/mixed; boundary=B"
+        XCTAssertEqual(svc.splitMessage(svc.buildSignedPart(rawHeaders: headers, body: body)).body, body)
+        XCTAssertEqual(svc.splitMessage(svc.buildInnerMIMEEntity(rawHeaders: headers, body: body)).body, body)
+    }
+
     func testBuildInnerMIMEEntity_preservesNonUTF8Body() {
         var body = Data("f".utf8)
         body.append(0xFC)
@@ -677,6 +743,66 @@ final class MIMEHelpersTests: XCTestCase {
         let (headers, body) = svc.splitMessage(Data(result.utf8))
         XCTAssertEqual(svc.foldedHeaderValue("content-type", in: headers), "text/html", "result=\(result.debugDescription)")
         XCTAssert(String(data: body, encoding: .utf8)?.hasPrefix("<p>quoted</p>") == true, "result=\(result.debugDescription)")
+    }
+
+    // MARK: - binary files keep their bytes (MGP-219)
+
+    /// The start of a zip file, with every kind of line break in it.
+    private static let zip = Data([0x50, 0x4B, 0x0A, 0x00, 0x0D, 0x0A, 0x0D, 0xFF, 0x0A, 0x0A, 0x0D])
+
+    /// Reconstructs `plaintext` with every pairing of line endings, "\n" in the
+    /// texts standing for the line ending, and expects only those to change.
+    private func assertOnlyLineEndingsChange(_ before: String, file: Data, _ after: String, line: UInt = #line) {
+        for inner in ["\n", "\r\n"] {
+            for outer in ["\n", "\r\n"] {
+                func entity(_ eol: String) -> Data {
+                    Data(before.replacingOccurrences(of: "\n", with: eol).utf8) + file
+                        + Data(after.replacingOccurrences(of: "\n", with: eol).utf8)
+                }
+                let result = svc.reconstructDecryptedMessage(
+                    original: Data(Self.mimeOuter.replacingOccurrences(of: "\n", with: outer).utf8), plaintext: entity(inner))
+                XCTAssertEqual(svc.splitMessage(result).body, svc.splitMessage(entity(outer)).body,
+                               "\(inner.debugDescription) to \(outer.debugDescription)", line: line)
+            }
+        }
+    }
+
+    func testReconstructDecryptedMessage_binaryFileKeepsItsBytes() {
+        let file = "Content-Type: application/zip; name=a.zip\nContent-Transfer-Encoding: Binary\n\n"
+        let text = "Content-Type: text/plain\n\nHello\nBob\n"
+        // The whole entity, a part, a part of a part, and a part of a forwarded message.
+        assertOnlyLineEndingsChange(file, file: Self.zip, "")
+        let mixed = "Content-Type: multipart/mixed; boundary=B\nContent-Transfer-Encoding: binary\n\npreamble\n"
+            + "--B\n\(text)\n--B\n\(file)"
+        assertOnlyLineEndingsChange(mixed, file: Self.zip, "\n--B\n\(text)\n--B--\nepilogue\n")
+        // Without the closing delimiter the file runs to the end.
+        assertOnlyLineEndingsChange(mixed, file: Self.zip, "")
+        for wrapper in ["", "Content-Type: message/rfc822\nContent-Transfer-Encoding: binary\n\nSubject: Forwarded\n"] {
+            assertOnlyLineEndingsChange("Content-Type: multipart/mixed; boundary=A\n\n--A\n" + wrapper + mixed,
+                                        file: Self.zip, "\n--B--\n\n--A--\n")
+        }
+    }
+
+    func testReconstructDecryptedMessage_binaryTextFileKeepsItsBytes() {
+        let file = "Content-Type: text/csv\nContent-Disposition: attachment; filename=a.csv\nContent-Transfer-Encoding: binary\n\n"
+        assertOnlyLineEndingsChange("Content-Type: multipart/mixed; boundary=B\n\n--B\n" + file,
+                                    file: Data("1,2\r\n3,4\n".utf8), "\n--B--\n")
+    }
+
+    /// The message's own text is changed also when it is labelled binary, and so is any other encoding.
+    func testReconstructDecryptedMessage_otherPartsGetTheMessagesLineEndings() {
+        let parts = ["Content-Type: text/plain\nContent-Transfer-Encoding: binary"]
+            + ["", "7bit", "8bit", "quoted-printable", "base64"].map {
+                "Content-Type: application/zip; name=a.zip" + ($0.isEmpty ? "" : "\nContent-Transfer-Encoding: \($0)")
+            }
+        for part in parts {
+            let entity = part + "\n\nQUJD\nREVG\n"
+            assertOnlyLineEndingsChange(entity, file: Data(), "")
+            assertOnlyLineEndingsChange("Content-Type: multipart/mixed; boundary=B\n\n--B\n" + entity, file: Data(), "\n--B--\n")
+        }
+        // No headers: the text only looks like some.
+        assertOnlyLineEndingsChange("Content-Type: multipart/mixed; boundary=B\n\n--B\n\nContent-Type: application/zip\n"
+                                    + "Content-Transfer-Encoding: binary\n\nHello\n", file: Data(), "\n--B--\n")
     }
 
     private static let mimeOuter = "From: a@b\nSubject: ...\nContent-Type: multipart/encrypted; boundary=\"X\"\n\n--X"

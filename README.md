@@ -280,7 +280,9 @@ signing subkey, the message usually says that instead.
 **"The public key for these recipients is not the one used before."** The key
 for that address changed since you last wrote to them. That is what key
 substitution looks like, so confirm the new fingerprint with the person through
-another channel, then mark it verified in Manage Keys to accept it.
+another channel, then mark it verified in Manage Keys to accept it. MailGPG looks
+at the keys in your keyring again at every send, so you can then send the same
+message.
 
 **"The keys of these recipients were revoked."** The person withdrew the key, for
 example because it was lost or stolen. Ask for a new one, or turn off encryption
@@ -307,7 +309,8 @@ their exact address, where gpg's own lookup also returns
 carry the From address are reported as invalid; revoked and expired signing
 keys say so instead of reading as "no signature"; a key disabled in gpg is not
 used for a recipient; BCC recipients are encrypted
-to as hidden recipients rather than being disclosed to everyone.
+to as hidden recipients rather than being disclosed to everyone, also when
+`encrypt-to` in `gpg.conf` names one.
 
 Correctness fixes: the decode cache is keyed on message content rather than on
 headers two messages can share — which made Mail render one message's plaintext
@@ -325,7 +328,8 @@ block, or in another part of the mail such as a mailing list's footer, is left
 out of the decrypted mail, where it would look encrypted too: a banner says so,
 and View > Message > Raw Source has the text; readable mail with an
 encrypted attachment or a forwarded encrypted mail is shown as it is, with the
-attachment still encrypted, instead of only the decrypted attachment; an
+attachment still encrypted, instead of only the decrypted attachment; a file
+sent as binary inside an encrypted mail opens unchanged; an
 encrypted message that cannot be decrypted says why instead of showing the raw
 block; a PGP message that is signed but not encrypted shows its text also when
 the signer's key is missing; a small message that unpacks to over 256 MB ends in an error instead of
@@ -333,7 +337,9 @@ filling the Mac's memory; a verified
 signature is no longer also shown as a `signature.asc` attachment, which could
 hang Mail on send and lose the message; a mail that is only an attachment no
 longer shows its file name outside the encrypted part; a signed PGP message
-whose signature was cut off says so instead of passing for unsigned mail; signed mail names the hash gpg used in
+whose signature was cut off says so instead of passing for unsigned mail; an attached
+text file with Windows line endings arrives unchanged instead of with an extra
+carriage return on every line; signed mail names the hash gpg used in
 its header (`micalg`) instead of always SHA-256; an encrypted send needs
 a resolved key for every To, Cc and Bcc address and fails otherwise, instead of
 going out encrypted to fewer people, as old ciphertext after an edit, or as

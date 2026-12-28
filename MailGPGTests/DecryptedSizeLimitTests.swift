@@ -26,7 +26,7 @@ final class DecryptedSizeLimitTests: XCTestCase {
 
     private func decrypt(_ message: Data, with service: GPGServiceImpl) -> (message: Data?, status: Data?, error: Error?) {
         var result: (Data?, Data?, Error?)
-        service.decrypt(data: message) { result = ($0, $1, $2) }
+        service.decryptAndWait(data: message) { result = ($0, $1, $2) }
         return result
     }
 

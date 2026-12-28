@@ -91,7 +91,7 @@ final class ComposeSessionState: ObservableObject, @unchecked Sendable {
     /// Per-recipient key availability. Keyed by email address (lowercased).
     @Published var recipientKeyStatus: [String: RecipientKeyStatus] = [:]
     /// The `KeyInfo` for each recipient that has a key. Keyed by email address (lowercased).
-    /// Used by `MessageSecurityHandler` to get fingerprints for encryption.
+    /// For display: `MessageSecurityHandler` takes the keys to encrypt to from the keyring at Send.
     @Published var recipientKeys: [String: KeyInfo] = [:]
     /// Prepared Autocrypt header value for this compose session, or nil when
     /// the feature is off or the sender has no usable key. Computed when the

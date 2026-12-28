@@ -63,6 +63,11 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
         var verify: @Sendable (Data, _ signature: Data) async throws -> SecurityStatus = {
             try await GPGService.shared.verify(data: $0, signature: $1)
         }
+        /// The local keyring; asks no server.
+        var publicKeys: @Sendable () async throws -> [KeyInfo] = {
+            try await GPGService.shared.listPublicKeys()
+        }
+        var correspondents = GPGService.shared.correspondents
         var secretKeys: @Sendable () async throws -> [KeyInfo] = {
             try await GPGService.shared.listSecretKeys()
         }
@@ -249,8 +254,8 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
         let sender: String
         let visibleAddresses: [String]
         let blindAddresses: [String]
-        /// Without the user's own key, which `secure` adds.
-        let recipients: OutgoingMessage.Recipients
+        /// What the compose window's last lookup found per address; nil without a window.
+        let lookups: [String: RecipientKeyStatus]?
         let body: Data
     }
 
@@ -320,38 +325,71 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
         let visibleAddresses = (message.toAddresses + message.ccAddresses).map(\.bareAddress)
         let blindAddresses = message.bccAddresses.map(\.bareAddress)
 
-        // Split visible from blind recipients. OpenPGP stamps a key ID into the
-        // packet for every recipient, and every recipient can read that list —
-        // so encrypting to a BCC address the ordinary way tells the whole To
-        // line who else received it. Those go in as hidden recipients instead.
-        var recipients = OutgoingMessage.Recipients()
-        if shouldEncrypt {
-            // Only this window's own state: another window's keys are another
-            // message's recipients.
-            let state = sessionState(for: message)
-            switch OutgoingMessage.recipients(
-                visible: visibleAddresses, blind: blindAddresses,
-                status: state?.recipientKeyStatus,
-                fingerprints: (state?.recipientKeys ?? [:]).mapValues(\.fingerprint)) {
-            case .success(let resolved):
-                recipients = resolved
-            case .failure(let problem):
-                log.error("encode: refusing to encrypt — \(String(describing: problem), privacy: .private)")
-                return .answer(MEMessageEncodingResult(
-                    encodedMessage: nil, signingError: nil,
-                    encryptionError: Self.encryptionError(for: problem)))
-            }
-        }
+        // Only this window's own state: another window's keys are another
+        // message's recipients.
+        let lookups = shouldEncrypt ? sessionState(for: message)?.recipientKeyStatus : nil
 
         return .secure(OutgoingInputs(
             shouldSign: shouldSign, shouldEncrypt: shouldEncrypt,
             messageID: header("x-universally-unique-identifier", in: message), sender: senderEmail,
-            visibleAddresses: visibleAddresses, blindAddresses: blindAddresses, recipients: recipients, body: body))
+            visibleAddresses: visibleAddresses, blindAddresses: blindAddresses, lookups: lookups, body: body))
+    }
+
+    /// The keys to encrypt to, without the user's own, or why there are none.
+    ///
+    /// A key can change between writing and Send, or before Mail tries a send
+    /// again, so what the window's lookup found is checked against the keyring
+    /// now; no server is asked. An address whose lookup hasn't ended or failed
+    /// keeps that result.
+    private func currentRecipients(
+        of outgoing: OutgoingInputs) async throws -> Result<OutgoingMessage.Recipients, OutgoingMessage.RecipientProblem> {
+        let correspondents = helper.correspondents
+        let addresses = Set(outgoing.visibleAddresses + outgoing.blindAddresses).filter { !$0.isEmpty }
+        var status = outgoing.lookups
+        var fingerprints: [String: String] = [:]
+        if status != nil, !addresses.isEmpty {
+            let keys = correspondents.localKeys(for: Array(addresses), in: try await helper.publicKeys())
+            for address in addresses {
+                switch status?[address] {
+                case nil, .loading, .lookupFailed: continue
+                case .found, .notFound, .keyChanged, .keyRevoked:
+                    status?[address] = RecipientKeyStatus(
+                        key: keys[address], for: address, pinned: correspondents.pinnedFingerprint(for: address))
+                    fingerprints[address] = keys[address]?.fingerprint
+                }
+            }
+        }
+        // Split visible from blind recipients. OpenPGP stamps a key ID into the
+        // packet for every recipient, and every recipient can read that list —
+        // so encrypting to a BCC address the ordinary way tells the whole To
+        // line who else received it. Those go in as hidden recipients instead.
+        let result = OutgoingMessage.recipients(
+            visible: outgoing.visibleAddresses, blind: outgoing.blindAddresses,
+            status: status, fingerprints: fingerprints)
+        if case .success = result {
+            // Also a key imported or verified since the window's lookup.
+            for (address, fingerprint) in fingerprints { correspondents.pin(fingerprint: fingerprint, for: address) }
+        }
+        return result
     }
 
     /// Signs and encrypts as Mail asked, or answers with the reason it can't.
     private func secure(_ outgoing: OutgoingInputs) async throws -> MEMessageEncodingResult {
         let encodedData: MEEncodedOutgoingMessage
+
+        // Before the cache lookup below: a stored mail must not go out to a key
+        // that no longer holds.
+        var recipients = OutgoingMessage.Recipients()
+        if outgoing.shouldEncrypt {
+            switch try await currentRecipients(of: outgoing) {
+            case .success(let resolved):
+                recipients = resolved
+            case .failure(let problem):
+                log.error("encode: refusing to encrypt — \(String(describing: problem), privacy: .private)")
+                return MEMessageEncodingResult(
+                    encodedMessage: nil, signingError: nil, encryptionError: Self.encryptionError(for: problem))
+            }
+        }
 
         // Look up the sender's secret key for signing and/or encrypting
         // to the sender's own key (so the sent copy stays readable).
@@ -379,7 +417,6 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
         // decryptable. Without this, Mail's indexer calls decodedMessage on
         // the sent message, decryption fails, and the error triggers a KVO
         // re-entrancy crash in Mail.app.
-        var recipients = outgoing.recipients
         if outgoing.shouldEncrypt {
             guard let sentCopyKey = OutgoingMessage.sentCopyKey(
                 for: outgoing.sender, in: usable, preferred: preferredFingerprint) else {
@@ -437,7 +474,7 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
         // encrypted mail from us.
         if outgoing.shouldEncrypt {
             for email in Set(outgoing.visibleAddresses + outgoing.blindAddresses) where !email.isEmpty {
-                GPGService.shared.recordEncryptedSend(to: email)
+                helper.correspondents.recordEncryptedSend(to: email)
             }
         }
 

@@ -348,6 +348,18 @@ extension GPGServiceImpl {
         return code.flatMap { promptFailure(code: $0, secret: "password", retry: "Open the message") }
     }
 
+    /// Whether a decrypt or signature failed at a secret key or password that is
+    /// there, so that it may work once gpg can ask for the passphrase, the
+    /// password or a card's PIN.
+    func failedOnSecret(status: String) -> Bool {
+        !hasStatus("DECRYPTION_OKAY", in: status) && status.components(separatedBy: "\n").contains { line in
+            let fields = line.split(separator: " ")
+            guard fields.count > 3, ["pkdecrypt_failed", "get_passphrase", "sign", "sign-encrypt"].contains(fields[2]),
+                  ["ERROR", "FAILURE"].contains(statusKeyword(of: line)) else { return false }
+            return UInt32(fields[3]).map { $0 & 0xFFFF } != 17 // GPG_ERR_NO_SECKEY
+        }
+    }
+
     /// Why signing or encrypting a message failed, in words for the sender,
     /// from gpg's status lines. The passphrase prompt's error in `FAILURE`
     /// decides first, then an unusable key. `stderr` is in the user's language

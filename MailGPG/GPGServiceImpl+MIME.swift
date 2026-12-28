@@ -177,7 +177,9 @@ extension GPGServiceImpl {
         // received mail appear blank.
         var entityData = Data(entity.utf8)
         entityData.append(body)
-        return entityData
+        // A receiver may turn the decrypted LF into CRLF, as
+        // reconstructDecryptedMessage does.
+        return RawMessage.encodingFilesAsBase64(in: entityData)
     }
 
     /// Build the first MIME body part for a multipart/signed message — the content
@@ -187,7 +189,8 @@ extension GPGServiceImpl {
     /// signature is computed over, so it has to survive a body in any charset
     /// untouched. Round-tripping it through String either lost the body
     /// entirely or re-encoded it, and a signature over re-encoded bytes does
-    /// not verify against what the recipient receives.
+    /// not verify against what the recipient receives. Only file attachments
+    /// change, before signing: `RawMessage.encodingFilesAsBase64`.
     func buildSignedPart(rawHeaders: String, body: Data) -> Data {
         let eol = lineEnding(in: rawHeaders)
         let origCT  = foldedHeaderValue("content-type", in: rawHeaders)
@@ -198,7 +201,7 @@ extension GPGServiceImpl {
         part += eol
         var partData = Data(part.utf8)
         partData.append(body)
-        return partData
+        return RawMessage.encodingFilesAsBase64(in: partData)
     }
 
     /// `micalg` names the hash the signature was made with: `micalg(fromSignStatus:)`.
@@ -757,7 +760,7 @@ extension GPGServiceImpl {
         // treat as text; the body is whatever charset the sender declared, and
         // round-tripping it through String would corrupt it even when it did
         // not lose it outright.
-        var bodyData = plaintext
+        var entityBody: Data?
 
         // Check whether the decrypted content is itself a complete MIME entity.
         // Its headers end at the first blank line, CRLF or LF: an entity with
@@ -772,7 +775,8 @@ extension GPGServiceImpl {
                 }
                 innerFields = contentFields(in: innerHeaders)
                 subject = foldedHeaderValue("subject", in: innerHeaders)
-                bodyData = Data(plaintext[separator.upperBound...])
+                let entity = RawMessage.normalizingLineEndings(in: plaintext) { normalizeLineEndings(in: $0, to: eol) }
+                entityBody = splitMessage(entity).body
                 log.info("decrypt: inner MIME entity detected")
             }
         }
@@ -799,7 +803,8 @@ extension GPGServiceImpl {
         // the reconstructed message has consistent endings. A mismatch (e.g. LF outer
         // headers + CRLF body from GPG output) lets splitMessage() find a \r\n\r\n
         // inside the quoted body when a reply is composed, corrupting the header split.
-        let normalizedBody = normalizeLineEndings(in: bodyData, to: eol)
+        // Binary files in a MIME entity keep their bytes.
+        let normalizedBody = entityBody ?? normalizeLineEndings(in: plaintext, to: eol)
 
         var fullMessage = Data((headers + eol + eol).utf8)
         fullMessage.append(normalizedBody)

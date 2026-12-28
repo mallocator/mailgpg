@@ -1,8 +1,6 @@
 // TrustLevel.swift
 // Shared — add to both MailGPG and MailGPGExtension targets
 
-import Foundation
-
 /// A GPG trust/validity level.
 ///
 /// Used for two distinct purposes:
