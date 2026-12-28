@@ -177,7 +177,9 @@ extension GPGServiceImpl {
         // received mail appear blank.
         var entityData = Data(entity.utf8)
         entityData.append(body)
-        return entityData
+        // A receiver may turn the decrypted LF into CRLF, as
+        // reconstructDecryptedMessage does.
+        return RawMessage.encodingFilesAsBase64(in: entityData)
     }
 
     /// Build the first MIME body part for a multipart/signed message — the content
@@ -187,7 +189,8 @@ extension GPGServiceImpl {
     /// signature is computed over, so it has to survive a body in any charset
     /// untouched. Round-tripping it through String either lost the body
     /// entirely or re-encoded it, and a signature over re-encoded bytes does
-    /// not verify against what the recipient receives.
+    /// not verify against what the recipient receives. Only file attachments
+    /// change, before signing: `RawMessage.encodingFilesAsBase64`.
     func buildSignedPart(rawHeaders: String, body: Data) -> Data {
         let eol = lineEnding(in: rawHeaders)
         let origCT  = foldedHeaderValue("content-type", in: rawHeaders)
@@ -198,7 +201,7 @@ extension GPGServiceImpl {
         part += eol
         var partData = Data(part.utf8)
         partData.append(body)
-        return partData
+        return RawMessage.encodingFilesAsBase64(in: partData)
     }
 
     /// `micalg` names the hash the signature was made with: `micalg(fromSignStatus:)`.

@@ -597,6 +597,72 @@ final class MIMEHelpersTests: XCTestCase {
         XCTAssertTrue(part.count > body.count, "Headers should precede the body")
     }
 
+    // MARK: - file attachments keep their bytes (MGP-211)
+
+    /// Mail writes a CRLF file as quoted-printable with "=0D" and a local LF.
+    /// Signing and SMTP make that LF a CRLF, which decoded to CR CR LF.
+    func testFileAttachmentKeepsItsBytesWithLFAndCRLF() throws {
+        let csv = "Content-Type: text/csv;\n\tname=\"data.csv\"\nContent-Disposition: inline\n"
+            + "Content-Transfer-Encoding: quoted-printable\n\n" + String(repeating: "1,Gr=C3=BC=C3=9Fe=0D\n", count: 51)
+        let headers = "From: a\nContent-Type: multipart/mixed; boundary=B"
+        let body = Data("--B\n\(csv)\n--B--\n".utf8)
+        let original = Data(String(repeating: "1,Grüße\r\n", count: 51).utf8)
+
+        let signed = svc.buildSignedPart(rawHeaders: headers, body: body)
+        XCTAssertFalse(signed.contains(0x0D), "Mail gets the line endings it gave us")
+        for entity in [signed, svc.buildInnerMIMEEntity(rawHeaders: headers, body: body)] {
+            for sent in [entity, svc.normalizeLineEndings(in: entity, to: "\r\n")] {
+                let part = try XCTUnwrap(RawMessage.bodyParts(of: svc.splitMessage(sent).body, boundary: "B").first)
+                let (fields, encoded) = svc.splitMessage(part)
+                XCTAssertEqual(RawMessage.contentType(of: part), "text/csv; name=\"data.csv\"")
+                XCTAssertTrue(encoded.split(separator: 0x0A).allSatisfy { $0.count <= 77 }, "76 characters and a CR")
+                XCTAssertEqual(RawMessage.decodedTransferData(
+                    encoded, encoding: svc.foldedHeaderValue("content-transfer-encoding", in: fields)), original)
+            }
+        }
+    }
+
+    /// A mail that is one attachment has its Content-* fields in the message's own headers.
+    func testMailThatIsOneAttachmentKeepsItsBytes() {
+        let headers = "From: a\nContent-Type: text/plain\nContent-Transfer-Encoding: Quoted-Printable\n"
+            + "Content-Disposition: attachment; filename=a.txt"
+        let part = svc.buildSignedPart(rawHeaders: headers, body: Data("a=0D\n".utf8))
+        XCTAssertEqual(String(data: part, encoding: .utf8),
+                       "Content-Type: text/plain\nContent-Disposition: attachment; filename=a.txt\n"
+                       + "Content-Transfer-Encoding: base64\n\nYQ0K")
+    }
+
+    func testNestedFileAttachmentIsTheOnlyChange() {
+        let headers = "From: a\r\nContent-Type: multipart/mixed; boundary=outer"
+        let before = "preamble\r\n--outer\r\nContent-Type: multipart/mixed; boundary=\"inner\"\r\n\r\n--inner\r\n"
+            + "Content-Type: text/plain\r\nContent-Disposition: attachment; filename=\u{FC}.txt\r\nContent-Transfer-Encoding: "
+        let after = "\r\n--inner--\r\n\r\n--outer--\r\nepilogue"
+        let part = svc.buildSignedPart(
+            rawHeaders: headers, body: Data((before + "quoted-printable\r\n\r\nA=\r\n=FF\r\nB" + after).utf8))
+        let expected = before + "base64\r\n\r\n" + Data([0x41, 0xFF, 0x0D, 0x0A, 0x42]).base64EncodedString() + after
+        XCTAssertEqual(svc.splitMessage(part).body, Data(expected.utf8))
+    }
+
+    func testOtherPartsStayByteForByte() {
+        let text = "Content-Type: text/plain\nContent-Transfer-Encoding: quoted-printable\n\nBody=0D\n"
+        let file = "Content-Disposition: attachment; filename=a.txt\n"
+        let quotedFile = file + "Content-Transfer-Encoding: quoted-printable\n\nfile=0D\n"
+        let parts = [
+            text,
+            file + "Content-Transfer-Encoding: base64\n\nQUJD",
+            // Not valid quoted-printable: decoding it could lose the byte.
+            quotedFile + "\u{FC}",
+            // No headers: the text only looks like some.
+            "\n" + quotedFile
+        ] + ["signed", "encrypted"].map {
+            "Content-Type: multipart/\($0); boundary=S\n\n--S\n\(quotedFile)\n--S--"
+        }
+        let body = Data((parts.map { "--B\n\($0)\n" }.joined() + "--B--\n").utf8)
+        let headers = "Content-Type: multipart/mixed; boundary=B"
+        XCTAssertEqual(svc.splitMessage(svc.buildSignedPart(rawHeaders: headers, body: body)).body, body)
+        XCTAssertEqual(svc.splitMessage(svc.buildInnerMIMEEntity(rawHeaders: headers, body: body)).body, body)
+    }
+
     func testBuildInnerMIMEEntity_preservesNonUTF8Body() {
         var body = Data("f".utf8)
         body.append(0xFC)

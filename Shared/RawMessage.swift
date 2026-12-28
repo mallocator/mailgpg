@@ -535,6 +535,45 @@ nonisolated enum RawMessage {
         return Data(result)
     }
 
+    /// `entity` with its quoted-printable file attachments in base64, at every
+    /// level of multipart up to `nestingLimit`; all else stays byte for byte.
+    ///
+    /// Mail writes the CRLF of a file as "=0D" and a local LF. Signing and SMTP
+    /// turn that LF into CRLF, and the receiver decoded CR CR LF. Base64 holds
+    /// the file's bytes whatever happens to the line endings. Parts that are
+    /// signed or encrypted already must not change.
+    static func encodingFilesAsBase64(in entity: Data, depth: Int = 0) -> Data {
+        // A part that starts with the blank line has no headers.
+        guard depth < nestingLimit, entity.first != UInt8(ascii: "\n"), entity.first != UInt8(ascii: "\r"),
+              let headersEnd = endOfHeaders(in: entity) else { return entity }
+        let contentType = contentType(of: entity) ?? "text/plain"
+        let mediaType = mediaType(of: contentType)
+        let body = entity[headersEnd.upperBound...]
+        if mediaType.hasPrefix("multipart/") {
+            guard mediaType != "multipart/signed", mediaType != "multipart/encrypted",
+                  let boundary = parameter("boundary", in: contentType), !boundary.isEmpty else { return entity }
+            var out = Data()
+            var copied = entity.startIndex
+            for part in bodyPartRanges(of: body, boundary: boundary) {
+                out.append(entity[copied..<part.lowerBound])
+                out.append(encodingFilesAsBase64(in: Data(entity[part]), depth: depth + 1))
+                copied = part.upperBound
+            }
+            return out + entity[copied...]
+        }
+        let encodingHeader = "Content-Transfer-Encoding"
+        let encoding = headerValues(encodingHeader, in: entity).first
+        // Quoted-printable is ASCII: anything else could lose bytes when decoded.
+        guard encoding?.lowercased() == "quoted-printable", isAttachment(entity, contentType: contentType),
+              body.allSatisfy({ $0 < 0x80 }) else { return entity }
+        let isCRLF = headersEnd.count == 4
+        let eol = isCRLF ? "\r\n" : "\n"
+        let headers = removingHeader(encodingHeader, from: Data(entity[..<headersEnd.upperBound]))
+        return headers.dropLast(eol.utf8.count) + Data("\(encodingHeader): base64\(eol)\(eol)".utf8)
+            + decodedTransferData(body, encoding: encoding).base64EncodedData(
+                options: isCRLF ? .lineLength76Characters : [.lineLength76Characters, .endLineWithLineFeed])
+    }
+
     // MARK: - Multipart/signed parser
 
     /// Canonical CRLF form, byte-wise.
@@ -609,9 +648,14 @@ nonisolated enum RawMessage {
     /// and the line break before it belongs to the delimiter, not the part;
     /// "--boundary--" closes. The boundary string anywhere else is text.
     static func bodyParts(of body: Data, boundary: String) -> [Data] {
+        bodyPartRanges(of: body, boundary: boundary).map { Data(body[$0]) }
+    }
+
+    /// Where `bodyParts` are in `body`.
+    private static func bodyPartRanges(of body: Data, boundary: String) -> [Range<Data.Index>] {
         let lf: UInt8 = 0x0A, cr: UInt8 = 0x0D, dash: UInt8 = 0x2D
         let delimiter = Data(("--" + boundary).utf8)
-        var parts: [Data] = []
+        var parts: [Range<Data.Index>] = []
         var partStart: Data.Index?   // nil in the preamble
         var lineStart = body.startIndex
         while lineStart < body.endIndex {
@@ -628,7 +672,7 @@ nonisolated enum RawMessage {
                         var end = lineStart
                         if end > start, body[body.index(before: end)] == lf { end = body.index(before: end) }
                         if end > start, body[body.index(before: end)] == cr { end = body.index(before: end) }
-                        parts.append(Data(body[start..<end]))
+                        parts.append(start..<end)
                     }
                     if closing { return parts }
                     partStart = next
@@ -637,7 +681,7 @@ nonisolated enum RawMessage {
             lineStart = next
         }
         // No closing delimiter: the last part runs to the end.
-        if let start = partStart, start < body.endIndex { parts.append(Data(body[start...])) }
+        if let start = partStart, start < body.endIndex { parts.append(start..<body.endIndex) }
         return parts
     }
 }

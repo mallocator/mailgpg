@@ -1002,6 +1002,31 @@ final class GPGCryptoTests: XCTestCase {
         XCTAssertEqual(signers[0].email, homedir.email)
     }
 
+    /// MGP-211: the receiver gets the mail with CRLF, and the file as it was attached.
+    func testSignedMailWithACRLFFile_verifiesAndKeepsTheFile() throws {
+        let message = Data(("From: \(homedir.email)\nSubject: File\nContent-Type: multipart/mixed; boundary=B\n\n"
+            + "--B\nContent-Type: text/plain\n\nHello\n"
+            + "--B\nContent-Type: text/csv; name=a.csv\nContent-Disposition: attachment; filename=a.csv\n"
+            + "Content-Transfer-Encoding: quoted-printable\n\n1,2=0D\n3,4=0D\n\n--B--\n").utf8)
+        var signed: Data?
+        svc.sign(data: message, signerKeyID: homedir.fingerprint) { data, error in
+            XCTAssertNil(error)
+            signed = data
+        }
+        let received = svc.normalizeLineEndings(in: try XCTUnwrap(signed), to: "\r\n")
+        let (content, signature) = try XCTUnwrap(RawMessage.signedParts(of: received))
+
+        var status: Data?
+        svc.verify(data: content, signature: signature) { data, _ in status = data }
+        guard case .signed = try xpcDecode(SecurityStatus.self, from: XCTUnwrap(status)) else {
+            return XCTFail("The signature does not verify")
+        }
+        let file = try XCTUnwrap(RawMessage.bodyParts(of: svc.splitMessage(content).body, boundary: "B").last)
+        XCTAssertEqual(RawMessage.decodedTransferData(
+            svc.splitMessage(file).body, encoding: RawMessage.headerValues("content-transfer-encoding", in: file).first),
+                       Data("1,2\r\n3,4\r\n".utf8))
+    }
+
     // MARK: - Verify (detached signature)
 
     /// MGP-168: the test key's subkey signs, but the signer is named by the
