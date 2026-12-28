@@ -369,10 +369,6 @@ actor GPGService {
 
     let correspondents: CorrespondentStore
 
-    nonisolated func recordEncryptedSend(to email: String) {
-        correspondents.recordEncryptedSend(to: email)
-    }
-
     nonisolated func recordPGPReceived(from email: String) {
         correspondents.recordPGPReceived(from: email)
     }
