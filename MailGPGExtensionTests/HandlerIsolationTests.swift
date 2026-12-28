@@ -89,6 +89,10 @@ private final class OtherSession: MEComposeSession {
 /// `shouldEncrypt` keeps the annotations from listing the local keys, which
 /// would call the installed helper.
 private final class FakeContext: MEComposeContext {
+    private static let id = UUID()
+
+    override var contextID: UUID { Self.id }
+    override var originalMessage: MEMessage? { nil }
     override var shouldSign: Bool { false }
     override var shouldEncrypt: Bool { true }
 }

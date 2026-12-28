@@ -15,7 +15,7 @@ private let log = Logger(subsystem: "net.pyxzl.mailgpg", category: "encode")
 /// `cacheLock` and in the thread-safe `DecodeCache`.
 nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandler, @unchecked Sendable {
 
-    static let shared = MessageSecurityHandler()
+    static let shared = MessageSecurityHandler(drafts: .shared)
 
     /// Two caches, deliberately keyed differently — they answer different questions.
     ///
@@ -221,8 +221,8 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
         switch prepare(message, composeContext: composeContext) {
         case .answer(let result):
             completionHandler(result)
-        case .draft(let body, let id, let sender):
-            Task { [drafts] in completionHandler(await drafts.encode(body, id: id, sender: sender)) }
+        case .draft(let body, let draft, let sender):
+            Task { [drafts] in completionHandler(await drafts.encode(body, draft: draft, sender: sender)) }
         case .secure(let outgoing):
             Task {
                 let result: MEMessageEncodingResult
@@ -257,7 +257,7 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
     private enum Preparation {
         /// Nothing left to do: Mail gets this result.
         case answer(MEMessageEncodingResult)
-        case draft(Data, id: String?, sender: String)
+        case draft(Data, DraftEncryption.Identity, sender: String)
         case secure(OutgoingInputs)
     }
 
@@ -269,8 +269,9 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
         log.info("encode called — shouldSign=\(shouldSign) shouldEncrypt=\(shouldEncrypt)")
 
         let isDraft = DraftEncryption.isDraft { header($0, in: message) }
-        let messageID = header("x-universally-unique-identifier", in: message)
-        if isDraft, drafts.applies(toDraft: messageID, shouldEncrypt: shouldEncrypt) {
+        let draft = isDraft
+            ? DraftEncryption.Identity(context: composeContext.contextID) { header($0, in: message) } : nil
+        if let draft, drafts.applies(to: draft, shouldEncrypt: shouldEncrypt) {
             guard let body = message.rawData else {
                 log.error("encode: message.rawData is nil — cannot encrypt the draft")
                 return .answer(MEMessageEncodingResult(
@@ -279,7 +280,7 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
                         shouldSign: false, shouldEncrypt: true).encryption))
             }
             let sender = message.fromAddress.bareAddress
-            return .draft(body, id: messageID, sender: sender)
+            return .draft(body, draft, sender: sender)
         }
 
         guard shouldSign || shouldEncrypt else {
@@ -343,7 +344,8 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
         }
 
         return .secure(OutgoingInputs(
-            shouldSign: shouldSign, shouldEncrypt: shouldEncrypt, messageID: messageID, sender: senderEmail,
+            shouldSign: shouldSign, shouldEncrypt: shouldEncrypt,
+            messageID: header("x-universally-unique-identifier", in: message), sender: senderEmail,
             visibleAddresses: visibleAddresses, blindAddresses: blindAddresses, recipients: recipients, body: body))
     }
 
@@ -525,7 +527,7 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
     /// Records an encrypted draft among those to keep encrypted.
     func noteDraft(_ data: Data) {
         guard DraftEncryption.isDraft(header: { Self.headerValue($0, in: data) }) else { return }
-        drafts.remember(Self.headerValue("x-universally-unique-identifier", in: data))
+        drafts.remember(DraftEncryption.Identity { Self.headerValue($0, in: data) })
     }
 
     /// The first value of header `name`, unfolded.

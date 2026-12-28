@@ -158,6 +158,11 @@ key, MailGPG saves no encrypted draft, sends no encrypted mail and says why.
 - **Check the lock when you reopen a draft.** Mail does not store the button with
   the draft; it stands as you last left it. The draft itself stays encrypted
   either way, the sent mail follows the button.
+- **Sending an encrypted draft with the lock off** brings up a warning first, also
+  after Mail was restarted. Cancel and turn on the lock to send it encrypted. To send
+  it readable on purpose, choose **Send Anyway** in the warning; if Mail doesn't offer
+  that, copy the text into a new message and send it with the lock off. MailGPG
+  recognizes the last 2,000 draft identifiers it saw on this Mac.
 - **Other devices** need your key to read the draft.
 - **If encryption fails**, the draft is not saved, the text stays in the window and
   Mail shows why, at the latest when you close the window. Don't close a window
