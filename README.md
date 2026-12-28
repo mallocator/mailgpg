@@ -146,6 +146,10 @@ encryption on, MailGPG encrypts that copy, attachments included, to your own key
 only; with encryption off it is saved as Mail writes it. The mail you send is
 encrypted afresh to every recipient.
 
+Drafts and Sent copies go only to a key of yours that can open them on this Mac: the
+secret half of its encryption subkey must be here or on a smartcard. With no such
+key, MailGPG saves no encrypted draft, sends no encrypted mail and says why.
+
 - **Readable in a draft:** sender, recipients and subject, also with "Hide subject
   line" on: Mail reopens a draft with the visible subject and would lose the
   hidden one.

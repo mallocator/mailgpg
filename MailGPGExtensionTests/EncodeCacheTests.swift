@@ -61,10 +61,11 @@ private final class FakeMac: @unchecked Sendable {
     var failure: NSError?
     private var encodes = 0
 
-    static func key(_ fingerprint: String, created: TimeInterval, canEncrypt: Bool = true) -> KeyInfo {
+    static func key(_ fingerprint: String, created: TimeInterval, canEncrypt: Bool = true,
+                    canDecrypt: Bool = true) -> KeyInfo {
         KeyInfo(fingerprint: fingerprint, keyID: "ID", email: "me@example.com", name: "", trustLevel: .ultimate,
                 validity: .full, hasSecretKey: true, expiresAt: nil, createdAt: Date(timeIntervalSince1970: created),
-                isRevoked: false, emails: ["me@example.com"], canEncrypt: canEncrypt)
+                isRevoked: false, emails: ["me@example.com"], canEncrypt: canEncrypt, canDecrypt: canDecrypt)
     }
 
     private func output(signer: String?, to recipients: [String]) throws -> Data {
@@ -228,11 +229,14 @@ final class EncodeResultTests: XCTestCase {
 
     func testNoOwnKeyThatCanEncryptIsAnEncryptionError() throws {
         let mac = FakeMac()
-        mac.keys = [FakeMac.key("SIGNS", created: 1, canEncrypt: false)]
-        let result = try encode(ResentMessage.self, SignAndEncrypt.self, on: mac)
-        XCTAssertNil(result.encodedMessage)
-        XCTAssertNil(result.signingError)
-        XCTAssertEqual(result.encryptionError as NSError?, OutgoingMessage.noSentCopyKeyError())
+        for key in [FakeMac.key("SIGNS", created: 1, canEncrypt: false),
+                    FakeMac.key("OFFLINE", created: 1, canDecrypt: false)] {
+            mac.keys = [key]
+            let result = try encode(ResentMessage.self, SignAndEncrypt.self, on: mac)
+            XCTAssertNil(result.encodedMessage)
+            XCTAssertNil(result.signingError)
+            XCTAssertEqual(result.encryptionError as NSError?, OutgoingMessage.noSentCopyKeyError(in: [key]))
+        }
     }
 
     func testRefusedRecipientIsAnEncryptionError() throws {

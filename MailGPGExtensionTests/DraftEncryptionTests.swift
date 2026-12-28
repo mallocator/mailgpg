@@ -43,10 +43,10 @@ private struct Refused: LocalizedError {
 /// key only, or not saved at all (MGP-99).
 final class DraftEncryptionTests: XCTestCase {
 
-    private static func key(_ email: String, canEncrypt: Bool = true) -> KeyInfo {
+    private static func key(_ email: String, canEncrypt: Bool = true, canDecrypt: Bool = true) -> KeyInfo {
         KeyInfo(fingerprint: "FPR-\(email)", keyID: "ID", email: email, name: "", trustLevel: .ultimate,
                 validity: .full, hasSecretKey: true, expiresAt: nil, createdAt: nil, isRevoked: false,
-                emails: [email], canEncrypt: canEncrypt)
+                emails: [email], canEncrypt: canEncrypt, canDecrypt: canDecrypt)
     }
 
     /// Stands in for gpg: the "ciphertext" names the key it is encrypted to.
@@ -116,7 +116,9 @@ final class DraftEncryptionTests: XCTestCase {
 
     func testFailureIsAnErrorNotAReadableDraft() throws {
         let noKeys = [Self.key("me@example.com", canEncrypt: false)]
+        let noSecretHalf = [Self.key("me@example.com", canDecrypt: false)]
         for (handler, reason) in [(handler(fails: true), "gpg said no"),
+                                  (handler(keys: noSecretHalf), "secret half of your encryption subkey is not on this Mac"),
                                   (handler(keys: noKeys), "none of your own keys can encrypt")] {
             let result = try XCTUnwrap(encode(EncryptOn.self, with: handler))
             XCTAssertNil(result.encodedMessage)

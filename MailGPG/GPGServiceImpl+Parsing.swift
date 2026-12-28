@@ -23,7 +23,7 @@ extension GPGServiceImpl {
     ///                a local signature, `x` an exportable one that counts
     ///                only when one of `ownKeyIDs` made it
     ///   ssb        — a subkey with its secret half: with `sec`, says whether
-    ///                the key can sign
+    ///                the key can sign, and decrypt what is encrypted to it
     ///   uat        — a photo ID: its certifications are not the uid's
     ///
     /// A public listing has no secret keys in it: `hasSecretKey` is then true for the keys in `ownKeyIDs`.
@@ -42,6 +42,8 @@ extension GPGServiceImpl {
         var created     = ""
         var capabilities = ""  // field[11]: capitals are what the whole key can still do, `D` a disabled key
         var signingParts: [KeyInfo.Signing] = []  // one for each part made for signing
+        // What gpg encrypts to: the newest usable encryption subkey, else the primary.
+        var encryptionPart: (isPrimary: Bool, created: Double, hasSecret: Bool)?
         var uids: [(name: String, email: String, revoked: Bool, expired: Bool, validity: TrustLevel)] = []
         // Issuers of your own certifications on each user ID, by index in `uids`.
         var localSigners: [Int: Set<String>] = [:]
@@ -68,6 +70,17 @@ extension GPGServiceImpl {
             } else {
                 signingParts.append(f[1] == "e" ? .expired : f[1] == "r" ? .missing : .available)
             }
+        }
+
+        /// Records the `sec` or `ssb` record `f` when gpg would encrypt to it
+        /// rather than to the parts before it (`finish_lookup` in its getkey.c):
+        /// of two made in the same second the first, never one dated ahead.
+        /// gpg doesn't look whether the secret half is here.
+        func addEncryptionPart(_ f: [String]) {
+            guard f.count > 11, f[11].contains("e"), !["r", "e", "i"].contains(f[1]),
+                  let created = Double(f[5]), created <= Date().timeIntervalSince1970 else { return }
+            if let part = encryptionPart, !part.isPrimary, part.created >= created { return }
+            encryptionPart = (f[0].hasPrefix("sec"), created, f.count <= 14 || f[14] != "#")
         }
 
         func flush() {
@@ -108,6 +121,7 @@ extension GPGServiceImpl {
                 revokedAddresses: uids.filter { $0.revoked && !$0.email.isEmpty }.map(\.email),
                 addressValidity: addressValidity,
                 canEncrypt:  capabilities.contains("E") && !capabilities.contains("D"),
+                canDecrypt:  !wantSecretKeys || encryptionPart?.hasSecret == true,
                 signing:     !wantSecretKeys || signingParts.contains(.available) ? .available
                     : !signingParts.isEmpty && signingParts.allSatisfy { $0 == .expired } ? .expired : .missing,
                 locallyVerified: Set(uids.indices
@@ -138,7 +152,9 @@ extension GPGServiceImpl {
                 localSigners = [:]
                 inUID       = false
                 signingParts = []
+                encryptionPart = nil
                 addSigningPart(f)
+                addEncryptionPart(f)
 
             case "pub" where wantSecretKeys:
                 // A bare `pub` record inside --list-secret-keys output means
@@ -173,6 +189,7 @@ extension GPGServiceImpl {
             case "ssb" where inKey:
                 inUID = false
                 addSigningPart(f)
+                addEncryptionPart(f)
 
             case "uat", "sub", "ssb":
                 inUID = false

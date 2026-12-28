@@ -381,10 +381,10 @@ nonisolated final class MessageSecurityHandler: NSObject, MEMessageSecurityHandl
         if outgoing.shouldEncrypt {
             guard let sentCopyKey = OutgoingMessage.sentCopyKey(
                 for: outgoing.sender, in: usable, preferred: preferredFingerprint) else {
-                log.error("encode: refusing to encrypt — no own key can encrypt")
+                log.error("encode: refusing to encrypt — no own key can encrypt and decrypt")
                 return MEMessageEncodingResult(
                     encodedMessage: nil, signingError: nil,
-                    encryptionError: OutgoingMessage.noSentCopyKeyError())
+                    encryptionError: OutgoingMessage.noSentCopyKeyError(in: usable))
             }
             recipients.visible.append(sentCopyKey.fingerprint)
             log.info("encode: added own key to encryption recipients")

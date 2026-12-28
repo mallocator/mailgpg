@@ -442,6 +442,11 @@ panel and the send's error say why. The Autocrypt header names the key that
 signs; the Sent copy can still use a key that only encrypts. Tested with real
 `gpg`, not tried in Mail.
 
+**A key that can't decrypt here is never your own copy's key** (`sentCopyKey`, same
+file): gpg encrypts to its newest encryption subkey, also when the secret half is
+not on this Mac. Sent copies and drafts then use another of your keys; with none,
+the send or save stops and says why. Tested with real `gpg`, not tried in Mail.
+
 **A failed send says why** (`sendFailure` in `MailGPG/GPGServiceImpl+Parsing.swift`):
 a cancelled prompt, a wrong passphrase, a missing pinentry, a recipient key
 gpg can't use (named), an own key it can't use, or a rejected `gpg.conf`. The

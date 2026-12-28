@@ -81,6 +81,11 @@ struct KeyInfo: Codable, Identifiable, Equatable {
     /// disabled in gpg, which `--trust-model always` would encrypt to.
     var canEncrypt: Bool = true
 
+    /// Whether this Mac, or a smartcard, holds the secret half of the subkey
+    /// gpg encrypts to with this key. gpg encrypts to it without one too.
+    /// Means nothing for a key from a public listing.
+    var canDecrypt: Bool = true
+
     /// Whether a secret key can make signatures.
     enum Signing: String, Codable {
         case available

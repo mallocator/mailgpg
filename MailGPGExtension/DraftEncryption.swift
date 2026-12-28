@@ -65,7 +65,7 @@ nonisolated final class DraftEncryption: @unchecked Sendable {
             let keys = try await helper.secretKeys()
             guard let ownKey = OutgoingMessage.sentCopyKey(
                 for: sender, in: keys, preferred: await helper.preferredKey()) else {
-                return failure("none of your own keys can encrypt.", id: id)
+                return failure(Self.noOwnKeyReason(in: keys), id: id)
             }
             let encrypted = Self.keepingSubject(of: data, in: try await helper.encrypt(data, ownKey.fingerprint))
             remember(id)
@@ -76,6 +76,13 @@ nonisolated final class DraftEncryption: @unchecked Sendable {
         } catch {
             return failure(error.localizedDescription, id: id)
         }
+    }
+
+    private static func noOwnKeyReason(in keys: [KeyInfo]) -> String {
+        OutgoingMessage.lacksSecretHalf(in: keys)
+            ? "the secret half of your encryption subkey is not on this Mac, so you could not open the draft here. "
+            + "Import it with gpg."
+            : "none of your own keys can encrypt."
     }
 
     /// `encrypted` with the draft's own subject. "Hide subject line" puts "..."
