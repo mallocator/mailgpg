@@ -357,7 +357,7 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol, Sendable {
             let signedPartData = normalizeLineEndings(in: signedPart, to: "\r\n")
             log.info("sign: signed part size=\(signedPartData.count) bytes (CRLF canonical), invoking gpg --detach-sign…")
             let (sigData, stderr, status, code) = try gpgWithStatus(
-                ["--detach-sign", "--armor", "--batch", "--yes",
+                ["--detach-sign", "--armor", "--batch", "--yes", "--no-textmode",
                  "--local-user", signerKeyID],
                 input: signedPartData)
             if code == 0 {
@@ -375,6 +375,25 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol, Sendable {
         }
     }
 
+    /// The options `encrypt` and `signAndEncrypt` share. The message goes to
+    /// these keys only and keeps its bytes, whatever gpg.conf says.
+    private func encryptionOptions(visible: [String], hidden: [String]) -> [String] {
+        // --trust-model always: don't prompt about key trust during batch operations.
+        // gpg still refuses revoked and expired keys.
+        // --no-encrypt-to covers encrypt-to and hidden-encrypt-to, which would
+        // add a recipient, name a Bcc one or stop the send over a missing key.
+        var options = ["--armor", "--batch", "--yes", "--trust-model", "always",
+                       "--no-encrypt-to", "--no-textmode"]
+        for fp in visible {
+            // Nothing switches encrypt-to-default-key off. gpg takes the first
+            // default key whose secret key is here, the command line's before
+            // gpg.conf's: the sender's own copy's key, a recipient anyway.
+            options += ["--recipient", fp, "--default-key", fp]
+        }
+        for fp in hidden { options += ["--hidden-recipient", fp] }
+        return options
+    }
+
     func encrypt(data: Data, recipientFingerprints: [String],
                  hiddenRecipientFingerprints: [String],
                  reply: @escaping (Data?, Error?) -> Void) {
@@ -388,13 +407,8 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol, Sendable {
             if gnupgHome == nil { try GPGAgent.ensureRunning() }
             let (rawHeaders, body) = splitMessage(data)
             let innerMIME = buildInnerMIMEEntity(rawHeaders: rawHeaders, body: body)
-            // --trust-model always: don't prompt about key trust during batch operations.
-            // gpg still refuses revoked and expired keys.
-            // Each recipient gets a --recipient argument.
-            var args = ["--encrypt", "--armor", "--batch", "--yes",
-                        "--trust-model", "always"]
-            for fp in recipientFingerprints { args += ["--recipient", fp] }
-            for fp in hiddenRecipientFingerprints { args += ["--hidden-recipient", fp] }
+            let args = ["--encrypt"] + encryptionOptions(
+                visible: recipientFingerprints, hidden: hiddenRecipientFingerprints)
             let (encData, stderr, status, code) = try gpgWithStatus(args, input: innerMIME)
             guard code == 0 else {
                 log.error("encrypt: gpg failed with exit=\(code)")
@@ -425,10 +439,8 @@ final class GPGServiceImpl: NSObject, GPGXPCProtocol, Sendable {
             let innerMIME = buildInnerMIMEEntity(rawHeaders: rawHeaders, body: body)
             // --sign --encrypt in one pass: the signature is embedded inside
             // the encrypted envelope, so the recipient can verify after decrypting.
-            var args = ["--sign", "--encrypt", "--armor", "--batch", "--yes",
-                        "--trust-model", "always", "--local-user", signerKeyID]
-            for fp in recipientFingerprints { args += ["--recipient", fp] }
-            for fp in hiddenRecipientFingerprints { args += ["--hidden-recipient", fp] }
+            let args = ["--sign", "--encrypt", "--local-user", signerKeyID] + encryptionOptions(
+                visible: recipientFingerprints, hidden: hiddenRecipientFingerprints)
             log.info("signAndEncrypt: invoking gpg for \(recipientFingerprints.count) recipient(s), \(hiddenRecipientFingerprints.count) hidden")
             let (encData, stderr, status, code) = try gpgWithStatus(args, input: innerMIME)
             guard code == 0 else {

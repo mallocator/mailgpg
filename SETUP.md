@@ -242,7 +242,9 @@ unaffected.
 **BCC disclosure** (XPC protocol, `MailGPG/GPGServiceImpl.swift`) — BCC addresses
 go through `--hidden-recipient`. OpenPGP stamps a readable key ID per plain
 `--recipient` into the packet, which would tell the To line who was
-blind-copied.
+blind-copied. `encrypt-to`, `hidden-encrypt-to` and `encrypt-to-default-key` in
+`gpg.conf` are overridden: they could name a blind recipient, add another one or
+stop every send over a missing key. So is `textmode`, which rewrote line endings.
 
 **Protected subjects** (`MailGPG/GPGServiceImpl+MIME.swift`) — the Subject can
 travel inside the encrypted entity, with the outer one replaced by the `...`

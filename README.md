@@ -307,7 +307,8 @@ their exact address, where gpg's own lookup also returns
 carry the From address are reported as invalid; revoked and expired signing
 keys say so instead of reading as "no signature"; a key disabled in gpg is not
 used for a recipient; BCC recipients are encrypted
-to as hidden recipients rather than being disclosed to everyone.
+to as hidden recipients rather than being disclosed to everyone, also when
+`encrypt-to` in `gpg.conf` names one.
 
 Correctness fixes: the decode cache is keyed on message content rather than on
 headers two messages can share — which made Mail render one message's plaintext
