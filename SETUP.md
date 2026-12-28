@@ -311,6 +311,16 @@ has not finished ("A failed decryption says why" below). The decode keeps
 running and its result is still cached; asking again while it runs waits
 for it instead of starting another gpg and another prompt.
 
+**Other mail during a prompt** (`answer` in `MailGPG/GPGServiceImpl.swift`):
+an open passphrase prompt held up every further call to the host app. Decrypting
+and signing now run beside the connection, first without a prompt
+(`--pinentry-mode error`), so mail that needs no passphrase opens at once, and
+signed mail is checked. What needs a passphrase waits its turn: one prompt at a
+time, and mail for the same key then opens with the passphrase you just entered.
+A prompt has no time limit. While one is open, gpg-agent takes up to 60 s to
+refuse each further mail that needs a passphrase. Six calls run at once, so only
+if six such mails come within a minute does other encrypted mail wait too.
+
 **Key changes** (`changeKeys` in `MailGPGExtension/GPGService.swift`) — fetching,
 importing, verifying, trusting or deleting a key empties the decode cache, so the
 next look at a message checks its signature against the new keys. A decode
@@ -326,9 +336,10 @@ line, CRLF or LF, searched within 256 KB: the split the host app uses too.
 
 To see the first two, open an encrypted message not opened since Mail started
 and leave the passphrase prompt up. After 60 s it says that GnuPG has not
-finished; enter the passphrase, reopen the message, and it shows decrypted with
-no second prompt. Stopping the helper while the prompt is up should show at once
-that it is not running.
+finished, and other PGP mail that needs no passphrase opens. Enter the
+passphrase, reopen the message, and it shows decrypted with no second prompt.
+Stopping the helper while the prompt is up should show at once that it is not
+running.
 
 ## A verified signature is no longer an attachment
 

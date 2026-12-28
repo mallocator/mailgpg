@@ -40,7 +40,7 @@ final class SignedMessageTests: XCTestCase {
 
     private func decrypt(_ block: Data) -> (text: String?, status: SecurityStatus?, error: Error?) {
         var result: (String?, SecurityStatus?, Error?)
-        GPGServiceImpl(gnupgHome: reader.path).decrypt(data: Data("Subject: Hi\n\n".utf8) + block) {
+        GPGServiceImpl(gnupgHome: reader.path).decryptAndWait(data: Data("Subject: Hi\n\n".utf8) + block) {
             result = ($0.flatMap { String(data: $0, encoding: .utf8) },
                       $1.flatMap { try? xpcDecode(SecurityStatus.self, from: $0) }, $2)
         }

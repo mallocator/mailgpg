@@ -105,9 +105,23 @@ final class TempGPGHomedir {
         return String(try XCTUnwrap(subkey).split(separator: ":", omittingEmptySubsequences: false)[4])
     }
 
+    private var promptLog: String { path + "/prompts" }
+
+    /// How many prompts came up since the first `usePinentry`.
+    var prompts: Int {
+        (try? String(contentsOfFile: promptLog, encoding: .utf8))?.split(separator: "\n").count ?? 0
+    }
+
+    /// Answers the prompts that `usePinentry(answering:held:)` keeps open, and later ones at once.
+    func releasePrompts() throws {
+        try Data().write(to: URL(fileURLWithPath: path + "/release"))
+    }
+
     /// Makes gpg-agent ask a pinentry that answers GETPIN with `answer`, or
     /// one that doesn't exist. The restart also forgets cached passphrases.
-    func usePinentry(answering answer: String?) throws {
+    /// Each prompt adds a line to `promptLog`, and with `held` stays open until
+    /// `releasePrompts`.
+    func usePinentry(answering answer: String?, held: Bool = false) throws {
         let pinentry = path + "/pinentry"
         if let answer {
             try """
@@ -115,7 +129,10 @@ final class TempGPGHomedir {
                 echo OK
                 while read -r command rest; do
                     case "$command" in
-                        GETPIN) printf '\(answer)\\n' ;;
+                        GETPIN)
+                            echo asked >> '\(promptLog)'
+                            \(held ? "while [ -d '\(path)' ] && [ ! -e '\(path)/release' ]; do sleep 0.1; done" : "")
+                            printf '\(answer)\\n' ;;
                         BYE) echo OK; exit 0 ;;
                         *) echo OK ;;
                     esac

@@ -114,13 +114,13 @@ final class NonUTF8KeyTests: XCTestCase {
         let latin1 = try addLatin1Key()
         let message = Data("From: juergen@example.com\nSubject: Test\nContent-Type: text/plain\n\nHello".utf8)
         var encrypted: Data?
-        svc.signAndEncrypt(data: message, signerKeyID: latin1, recipientFingerprints: [homedir.fingerprint],
+        svc.signAndEncryptAndWait(data: message, signerKeyID: latin1, recipientFingerprints: [homedir.fingerprint],
                            hiddenRecipientFingerprints: []) { data, error in
             XCTAssertNil(error)
             encrypted = data
         }
         var result: Data?
-        svc.decrypt(data: try XCTUnwrap(encrypted)) { _, status, error in
+        svc.decryptAndWait(data: try XCTUnwrap(encrypted)) { _, status, error in
             XCTAssertNil(error)
             result = status
         }

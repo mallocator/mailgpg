@@ -46,7 +46,7 @@ final class SigningKeyTests: XCTestCase {
         }
         func sign(_ fingerprint: String) -> Data? {
             var signed: Data?
-            svc.sign(data: GPGCryptoTests.testMessage, signerKeyID: fingerprint) { data, _ in signed = data }
+            svc.signAndWait(data: GPGCryptoTests.testMessage, signerKeyID: fingerprint) { data, _ in signed = data }
             return signed
         }
 
@@ -89,7 +89,7 @@ final class SigningKeyTests: XCTestCase {
         svc.encrypt(data: GPGCryptoTests.testMessage, recipientFingerprints: [mine],
                     hiddenRecipientFingerprints: []) { data, _ in encrypted = data }
         var plain: Data?
-        svc.decrypt(data: try XCTUnwrap(encrypted, "still allowed as a recipient")) { data, _, _ in plain = data }
+        svc.decryptAndWait(data: try XCTUnwrap(encrypted, "still allowed as a recipient")) { data, _, _ in plain = data }
         XCTAssertNil(plain, "gpg itself must fail to decrypt, or the test shows nothing")
 
         XCTAssertEqual(try sentCopyKey(), homedir.fingerprint)

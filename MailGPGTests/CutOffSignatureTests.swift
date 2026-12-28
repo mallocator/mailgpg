@@ -35,7 +35,7 @@ final class CutOffSignatureTests: XCTestCase {
         let armor = try XCTUnwrap(String(data: gpg("--enarmor", input: packets), encoding: .utf8))
             .replacingOccurrences(of: "PGP ARMORED FILE", with: "PGP MESSAGE")
         var result: (message: Data?, status: Data?, error: Error?)
-        GPGServiceImpl(gnupgHome: homedir.path).decrypt(data: Data("Subject: Hi\n\n\(armor)".utf8)) {
+        GPGServiceImpl(gnupgHome: homedir.path).decryptAndWait(data: Data("Subject: Hi\n\n\(armor)".utf8)) {
             result = ($0, $1, $2)
         }
         XCTAssertNil(result.error)

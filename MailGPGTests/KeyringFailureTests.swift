@@ -151,7 +151,7 @@ final class KeyringFailureTests: XCTestCase {
 
     private func lsign(_ fingerprint: String) -> Error? {
         var result: Error?
-        service.lsignKey(fingerprint: fingerprint) { result = $0 }
+        service.lsignKeyAndWait(fingerprint: fingerprint) { result = $0 }
         return result
     }
 
