@@ -103,7 +103,8 @@ With **Only offer PGP to known correspondents** ticked in the compose panel,
 signing and encryption are offered only to addresses with **evidence of PGP
 use**:
 
-- they sent you mail carrying PGP, or an Autocrypt header
+- they sent you mail carrying PGP, or an Autocrypt header while **Attach my key
+  (Autocrypt)** is on
 - they publish a key through Web Key Directory
 - you have successfully encrypted to them before
 - you verified their key yourself in Manage Keys
@@ -145,6 +146,10 @@ encryption on, MailGPG encrypts that copy, attachments included, to your own key
 only; with encryption off it is saved as Mail writes it. The mail you send is
 encrypted afresh to every recipient.
 
+Drafts and Sent copies go only to a key of yours that can open them on this Mac: the
+secret half of its encryption subkey must be here or on a smartcard. With no such
+key, MailGPG saves no encrypted draft, sends no encrypted mail and says why.
+
 - **Readable in a draft:** sender, recipients and subject, also with "Hide subject
   line" on: Mail reopens a draft with the visible subject and would lose the
   hidden one.
@@ -153,6 +158,11 @@ encrypted afresh to every recipient.
 - **Check the lock when you reopen a draft.** Mail does not store the button with
   the draft; it stands as you last left it. The draft itself stays encrypted
   either way, the sent mail follows the button.
+- **Sending an encrypted draft with the lock off** brings up a warning first, also
+  after Mail was restarted. Cancel and turn on the lock to send it encrypted. To send
+  it readable on purpose, choose **Send Anyway** in the warning; if Mail doesn't offer
+  that, copy the text into a new message and send it with the lock off. MailGPG
+  recognizes the last 2,000 draft identifiers it saw on this Mac.
 - **Other devices** need your key to read the draft.
 - **If encryption fails**, the draft is not saved, the text stays in the window and
   Mail shows why, at the latest when you close the window. Don't close a window
@@ -270,7 +280,9 @@ signing subkey, the message usually says that instead.
 **"The public key for these recipients is not the one used before."** The key
 for that address changed since you last wrote to them. That is what key
 substitution looks like, so confirm the new fingerprint with the person through
-another channel, then mark it verified in Manage Keys to accept it.
+another channel, then mark it verified in Manage Keys to accept it. MailGPG looks
+at the keys in your keyring again at every send, so you can then send the same
+message.
 
 **"The keys of these recipients were revoked."** The person withdrew the key, for
 example because it was lost or stolen. Ask for a new one, or turn off encryption
@@ -297,7 +309,8 @@ their exact address, where gpg's own lookup also returns
 carry the From address are reported as invalid; revoked and expired signing
 keys say so instead of reading as "no signature"; a key disabled in gpg is not
 used for a recipient; BCC recipients are encrypted
-to as hidden recipients rather than being disclosed to everyone.
+to as hidden recipients rather than being disclosed to everyone, also when
+`encrypt-to` in `gpg.conf` names one.
 
 Correctness fixes: the decode cache is keyed on message content rather than on
 headers two messages can share — which made Mail render one message's plaintext
@@ -309,20 +322,24 @@ message inside a signature is decrypted; inline-PGP mail keeps its attachments
 that were encrypted and signed like its text, also under a non-ASCII name, and
 its text is read in the charset the sender named; mail from gpg4o and Exchange
 gateways, whose armour is base64-encoded, is decrypted, also PGP/MIME that
-Exchange turned into `multipart/mixed`; so is mail whose HTML text is only the
-encrypted block, in any transfer encoding; unencrypted text around an encrypted
+Exchange turned into `multipart/mixed` or whose two parts are swapped;
+so is mail whose HTML text is only the encrypted block, in any transfer encoding; unencrypted text around an encrypted
 block, or in another part of the mail such as a mailing list's footer, is left
 out of the decrypted mail, where it would look encrypted too: a banner says so,
 and View > Message > Raw Source has the text; readable mail with an
 encrypted attachment or a forwarded encrypted mail is shown as it is, with the
-attachment still encrypted, instead of only the decrypted attachment; an
+attachment still encrypted, instead of only the decrypted attachment; a file
+sent as binary inside an encrypted mail opens unchanged; an
 encrypted message that cannot be decrypted says why instead of showing the raw
 block; a PGP message that is signed but not encrypted shows its text also when
 the signer's key is missing; a small message that unpacks to over 256 MB ends in an error instead of
 filling the Mac's memory; a verified
 signature is no longer also shown as a `signature.asc` attachment, which could
 hang Mail on send and lose the message; a mail that is only an attachment no
-longer shows its file name outside the encrypted part; signed mail names the hash gpg used in
+longer shows its file name outside the encrypted part; a signed PGP message
+whose signature was cut off says so instead of passing for unsigned mail; an attached
+text file with Windows line endings arrives unchanged instead of with an extra
+carriage return on every line; signed mail names the hash gpg used in
 its header (`micalg`) instead of always SHA-256; an encrypted send needs
 a resolved key for every To, Cc and Bcc address and fails otherwise, instead of
 going out encrypted to fewer people, as old ciphertext after an edit, or as

@@ -146,8 +146,8 @@ nonisolated enum RawMessage {
             guard let boundary = parameter("boundary", in: contentType), !boundary.isEmpty,
                   let headersEnd = endOfHeaders(in: entity) else { return [] }
             let parts = bodyParts(of: entity[headersEnd.upperBound...], boundary: boundary)
-            if let version = parts.firstIndex(where: isVersionPart),
-               entity.range(of: inlineMessageMarker) != nil || parts[(version + 1)...].contains(where: holdsCiphertext) {
+            if parts.contains(where: isVersionPart),
+               entity.range(of: inlineMessageMarker) != nil || ciphertextPart(in: parts) != nil {
                 return [OwnPart(entity: entity, mediaType: mediaType, isArmored: true, isBlank: false)]
             }
             return parts.flatMap { ownParts(of: $0, depth: depth + 1) }
@@ -165,6 +165,14 @@ nonisolated enum RawMessage {
     /// clients label an encrypted file with that type.
     static func isVersionPart(_ part: Data) -> Bool {
         mediaType(of: contentType(of: part) ?? "") == versionPartType && !holdsCiphertext(part)
+    }
+
+    /// The encrypted part of PGP/MIME, headers included: the first one after the
+    /// version part that holds an OpenPGP message, else the last one before it,
+    /// as some senders swap the two. Nil without a version part.
+    static func ciphertextPart(in parts: [Data]) -> Data? {
+        guard let version = parts.firstIndex(where: isVersionPart) else { return nil }
+        return parts[(version + 1)...].first(where: holdsCiphertext) ?? parts[..<version].last(where: holdsCiphertext)
     }
 
     /// Whether a part's body, decoded when it is base64, is an OpenPGP message:
@@ -250,10 +258,11 @@ nonisolated enum RawMessage {
         }
         parts.removeAll { isBlank($0, depth: depth + 1) }
         // PGP/MIME, whatever the multipart's own type says.
-        if parts.count == 2, isVersionPart(parts[0]) {
-            let mediaType = mediaType(of: contentType(of: parts[1]) ?? "text/plain")
+        if parts.count == 2, let version = parts.firstIndex(where: isVersionPart) {
+            let encrypted = parts[1 - version]
+            let mediaType = mediaType(of: contentType(of: encrypted) ?? "text/plain")
             let isReadable = ["text/", "message/", "multipart/"].contains(where: mediaType.hasPrefix)
-            return isReadable ? loneArmor(in: parts[1]) != nil : holdsCiphertext(parts[1])
+            return isReadable ? loneArmor(in: encrypted) != nil : holdsCiphertext(encrypted)
         }
         // The parts of multipart/alternative are one text in several forms.
         let isAlternative = mediaType(of: contentType(of: entity) ?? "") == "multipart/alternative"
@@ -480,6 +489,49 @@ nonisolated enum RawMessage {
         return nil
     }
 
+    // MARK: - Line endings
+
+    /// `entity` with `normalize`, which changes line endings, applied to
+    /// everything but its binary files, at every level of multipart and in
+    /// forwarded messages up to `nestingLimit`: a line break there is data.
+    static func normalizingLineEndings(in entity: Data, depth: Int = 0, with normalize: (Data) -> Data) -> Data {
+        guard depth < nestingLimit, let headersEnd = endOfHeaders(in: entity) else { return normalize(entity) }
+        let body = entity[headersEnd.upperBound...]
+        if isBinaryFile(entity) { return normalize(entity[..<headersEnd.upperBound]) + body }
+        let contentType = contentType(of: entity) ?? "text/plain"
+        let mediaType = mediaType(of: contentType)
+        var nested: [Range<Data.Index>] = []
+        if mediaType == "message/rfc822" {
+            nested = [body.startIndex..<body.endIndex]
+        } else if mediaType.hasPrefix("multipart/"), let boundary = parameter("boundary", in: contentType), !boundary.isEmpty {
+            nested = bodyPartRanges(of: body, boundary: boundary)
+        }
+        var out = Data()
+        var copied = entity.startIndex
+        for part in nested {
+            var end = part.upperBound
+            // With LF headers, a CR before the delimiter's LF is the file's last byte.
+            if entity[end...].first == UInt8(ascii: "\r"), isBinaryFile(entity[part]),
+               endOfHeaders(in: entity[part])?.count == 2 { end = entity.index(after: end) }
+            out.append(normalize(entity[copied..<part.lowerBound]))
+            out.append(normalizingLineEndings(in: entity[part.lowerBound..<end], depth: depth + 1, with: normalize))
+            copied = end
+        }
+        return out + normalize(entity[copied...])
+    }
+
+    /// Whether a part is a file sent as it is, not text Mail shows. Multiparts
+    /// and forwarded messages are labelled binary when a part in them is.
+    private static func isBinaryFile(_ part: Data) -> Bool {
+        // A part that starts with the blank line has no headers.
+        guard part.first != UInt8(ascii: "\n"), part.first != UInt8(ascii: "\r"),
+              headerValues("content-transfer-encoding", in: part).first?.lowercased() == "binary",
+              let contentType = contentType(of: part) else { return false }
+        let mediaType = mediaType(of: contentType)
+        if mediaType.hasPrefix("text/") { return isAttachment(part, contentType: contentType) }
+        return !mediaType.hasPrefix("multipart/") && mediaType != "message/rfc822"
+    }
+
     // MARK: - Content-Transfer-Encoding
 
     /// A MIME part body as bytes, decoded according to its Content-Transfer-Encoding.
@@ -533,6 +585,45 @@ nonisolated enum RawMessage {
             i += 1
         }
         return Data(result)
+    }
+
+    /// `entity` with its quoted-printable file attachments in base64, at every
+    /// level of multipart up to `nestingLimit`; all else stays byte for byte.
+    ///
+    /// Mail writes the CRLF of a file as "=0D" and a local LF. Signing and SMTP
+    /// turn that LF into CRLF, and the receiver decoded CR CR LF. Base64 holds
+    /// the file's bytes whatever happens to the line endings. Parts that are
+    /// signed or encrypted already must not change.
+    static func encodingFilesAsBase64(in entity: Data, depth: Int = 0) -> Data {
+        // A part that starts with the blank line has no headers.
+        guard depth < nestingLimit, entity.first != UInt8(ascii: "\n"), entity.first != UInt8(ascii: "\r"),
+              let headersEnd = endOfHeaders(in: entity) else { return entity }
+        let contentType = contentType(of: entity) ?? "text/plain"
+        let mediaType = mediaType(of: contentType)
+        let body = entity[headersEnd.upperBound...]
+        if mediaType.hasPrefix("multipart/") {
+            guard mediaType != "multipart/signed", mediaType != "multipart/encrypted",
+                  let boundary = parameter("boundary", in: contentType), !boundary.isEmpty else { return entity }
+            var out = Data()
+            var copied = entity.startIndex
+            for part in bodyPartRanges(of: body, boundary: boundary) {
+                out.append(entity[copied..<part.lowerBound])
+                out.append(encodingFilesAsBase64(in: Data(entity[part]), depth: depth + 1))
+                copied = part.upperBound
+            }
+            return out + entity[copied...]
+        }
+        let encodingHeader = "Content-Transfer-Encoding"
+        let encoding = headerValues(encodingHeader, in: entity).first
+        // Quoted-printable is ASCII: anything else could lose bytes when decoded.
+        guard encoding?.lowercased() == "quoted-printable", isAttachment(entity, contentType: contentType),
+              body.allSatisfy({ $0 < 0x80 }) else { return entity }
+        let isCRLF = headersEnd.count == 4
+        let eol = isCRLF ? "\r\n" : "\n"
+        let headers = removingHeader(encodingHeader, from: Data(entity[..<headersEnd.upperBound]))
+        return headers.dropLast(eol.utf8.count) + Data("\(encodingHeader): base64\(eol)\(eol)".utf8)
+            + decodedTransferData(body, encoding: encoding).base64EncodedData(
+                options: isCRLF ? .lineLength76Characters : [.lineLength76Characters, .endLineWithLineFeed])
     }
 
     // MARK: - Multipart/signed parser
@@ -609,9 +700,14 @@ nonisolated enum RawMessage {
     /// and the line break before it belongs to the delimiter, not the part;
     /// "--boundary--" closes. The boundary string anywhere else is text.
     static func bodyParts(of body: Data, boundary: String) -> [Data] {
+        bodyPartRanges(of: body, boundary: boundary).map { Data(body[$0]) }
+    }
+
+    /// Where `bodyParts` are in `body`.
+    private static func bodyPartRanges(of body: Data, boundary: String) -> [Range<Data.Index>] {
         let lf: UInt8 = 0x0A, cr: UInt8 = 0x0D, dash: UInt8 = 0x2D
         let delimiter = Data(("--" + boundary).utf8)
-        var parts: [Data] = []
+        var parts: [Range<Data.Index>] = []
         var partStart: Data.Index?   // nil in the preamble
         var lineStart = body.startIndex
         while lineStart < body.endIndex {
@@ -628,7 +724,7 @@ nonisolated enum RawMessage {
                         var end = lineStart
                         if end > start, body[body.index(before: end)] == lf { end = body.index(before: end) }
                         if end > start, body[body.index(before: end)] == cr { end = body.index(before: end) }
-                        parts.append(Data(body[start..<end]))
+                        parts.append(start..<end)
                     }
                     if closing { return parts }
                     partStart = next
@@ -637,7 +733,7 @@ nonisolated enum RawMessage {
             lineStart = next
         }
         // No closing delimiter: the last part runs to the end.
-        if let start = partStart, start < body.endIndex { parts.append(Data(body[start...])) }
+        if let start = partStart, start < body.endIndex { parts.append(start..<body.endIndex) }
         return parts
     }
 }

@@ -178,25 +178,38 @@ nonisolated enum OutgoingMessage {
     }
 
     /// Which of the secret `keys` a mail from `sender` is also encrypted to, so
-    /// its Sent copy stays readable. nil when none of them can encrypt.
+    /// its Sent copy stays readable; a draft is encrypted to it alone. nil when
+    /// none of them can encrypt and decrypt.
     ///
     /// gpg refuses the whole message when one recipient key cannot encrypt, so
     /// a signing key without a usable encryption subkey is passed over: for
     /// another key carrying the From address, one that signs before one that
-    /// can only encrypt, else for any other of the user's keys.
+    /// can only encrypt, else for any other of the user's keys. So is a key whose
+    /// encryption subkey has no secret half here: gpg encrypts to it, and nobody
+    /// could read the result on this Mac.
     static func sentCopyKey(for sender: String, in keys: [KeyInfo], preferred: String?,
                             at date: Date = Date()) -> KeyInfo? {
-        let encrypting = keys.filter { $0.isUsable(at: date) && $0.canEncrypt }
+        let encrypting = keys.filter { $0.isUsable(at: date) && $0.canEncrypt && $0.canDecrypt }
         return signingKey(for: sender, in: encrypting, preferred: preferred, at: date)
             ?? preferredOrNewest(encrypting.filter { $0.emails.contains(sender) }, preferred: preferred)
             ?? encrypting.first
     }
 
-    /// The error for an encrypted mail when `sentCopyKey` finds no key.
-    static func noSentCopyKeyError() -> NSError {
-        NSError(domain: "net.pyxzl.mailgpg", code: 8, userInfo: [NSLocalizedDescriptionKey:
-            "None of your own keys can encrypt, so you could not read the Sent copy of this message. "
-          + "Add an encryption subkey to your key or renew an expired one, or turn off encryption."])
+    /// Whether `sentCopyKey` finds none of the secret `keys` only because the
+    /// secret half of an encryption subkey is not on this Mac.
+    static func lacksSecretHalf(in keys: [KeyInfo], at date: Date = Date()) -> Bool {
+        let encrypting = keys.filter { $0.isUsable(at: date) && $0.canEncrypt }
+        return !encrypting.isEmpty && !encrypting.contains(where: \.canDecrypt)
+    }
+
+    /// The error for an encrypted mail when `sentCopyKey` finds no key in `keys`.
+    static func noSentCopyKeyError(in keys: [KeyInfo], at date: Date = Date()) -> NSError {
+        let text = lacksSecretHalf(in: keys, at: date)
+            ? "The secret half of your encryption subkey is not on this Mac, so you could not read the Sent copy "
+            + "of this message here. Import it with gpg, or turn off encryption."
+            : "None of your own keys can encrypt, so you could not read the Sent copy of this message. "
+            + "Add an encryption subkey to your key or renew an expired one, or turn off encryption."
+        return NSError(domain: "net.pyxzl.mailgpg", code: 8, userInfo: [NSLocalizedDescriptionKey: text])
     }
 
     /// Which of the secret `keys` signs mail from `sender`.

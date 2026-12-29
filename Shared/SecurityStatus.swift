@@ -23,8 +23,6 @@ struct Signer: Equatable, Codable {
     var emails: [String] = []
     /// Validity of the user ID carrying each address in `emails`.
     var addressValidity: [String: TrustLevel] = [:]
-    /// Convenience: true when trust is full or ultimate.
-    var trusted: Bool { trustLevel == .full || trustLevel == .ultimate }
 
     /// Whether `address` is one of the signing key's live user IDs.
     func hasAddress(_ address: String) -> Bool {

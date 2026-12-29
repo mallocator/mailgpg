@@ -42,9 +42,16 @@ nonisolated enum HelperAvailability: Sendable {
 ///                                    │
 ///                         invalidationHandler (host app quit cleanly)
 ///                                    │
-///                              connection = nil → scheduleReconnect()
+///                              connection = nil, reconnect scheduled
 ///                                    │
 ///                         after delay → connect() again (up to maxRetries)
+///                                    │
+///                         limit reached → stays nil until the next call
+///
+/// The retries count per outage. A new connection proves nothing: one to a
+/// helper that can't be reached is made just the same, then invalidated. So
+/// the count starts again only when the helper answers a call, or once the
+/// limit is reached: the next call then connects, with retries of its own.
 ///
 /// There is at most one connection: `connect()` does nothing while one exists,
 /// and only the current connection's invalidation drops it. A failed call
@@ -62,7 +69,10 @@ nonisolated final class GPGServiceConnection: @unchecked Sendable {
     // MARK: - State
 
     private var connection: NSXPCConnection?
+    /// Reconnects scheduled since the helper last answered.
     private var retryCount = 0
+    /// The scheduled reconnect. At most one waits.
+    private var reconnect: Task<Void, Never>?
 
     /// Guards the mutable fields.
     ///
@@ -91,14 +101,32 @@ nonisolated final class GPGServiceConnection: @unchecked Sendable {
 
     // MARK: - Public API
 
-    /// Returns a proxy object the caller can cast to `GPGXPCProtocol` and call methods on.
+    /// One XPC call whose await always finishes: the proxy is made per call, and
+    /// its error handler fails the call when NSXPC drops the reply block.
+    func call<T: Sendable>(_ send: (GPGXPCProtocol, OneShotRelay<T>) -> Void) async throws -> T {
+        do {
+            let result = try await withXPCReply(proxy: proxy(onError:), send)
+            helperAnswered()
+            return result
+        } catch {
+            // An error of the helper's own is an answer too.
+            if let code = GPGXPCError(nsError: error), code != .hostAppNotRunning { helperAnswered() }
+            throw error
+        }
+    }
+
+    private func helperAnswered() {
+        lock.withLock { retryCount = 0 }
+    }
+
+    /// Returns a proxy object to call `GPGXPCProtocol` methods on.
     /// Throws `GPGXPCError.hostAppNotRunning` if no connection is available.
     ///
     /// `onError` runs when a call made on this proxy fails at the XPC layer.
     /// NSXPC then never calls the method's reply block, so `onError` is the
     /// caller's only chance to fail whatever awaits that reply — see
     /// `withXPCReply`.
-    func proxy(onError: @escaping @Sendable (Error) -> Void) throws -> GPGXPCProtocol {
+    private func proxy(onError: @escaping @Sendable (Error) -> Void) throws -> GPGXPCProtocol {
         connect()
 
         lock.lock()
@@ -179,16 +207,16 @@ nonisolated final class GPGServiceConnection: @unchecked Sendable {
         }
 
         connection = conn
-        // A successful connection ends the incident. Without this the retry
-        // budget was spent once for the lifetime of the extension rather than
-        // once per outage, so the fourth time the host app ever restarted, the
-        // extension stopped reconnecting on its own.
-        retryCount = 0
+        // A call may connect before the scheduled reconnect does.
+        reconnect?.cancel()
+        reconnect = nil
         lock.unlock()
+        // Reported before the resume: an unreachable helper invalidates the
+        // connection right after it, and that report must come last.
+        setAvailable(true)
         // Resumed only once it is `connection`, so its handlers find it there.
         conn.resume()
-        setAvailable(true)
-        xpcLog.info("connected to the host app")
+        xpcLog.info("connection to the host app opened")
     }
 
     private func handleInvalidation(of conn: NSXPCConnection) {
@@ -196,22 +224,23 @@ nonisolated final class GPGServiceConnection: @unchecked Sendable {
         guard connection === conn else { lock.unlock(); return }
         connection = nil
         let attempts = retryCount
-        if attempts < maxRetries { retryCount += 1 } else { retryCount = 0 }
+        if attempts < maxRetries {
+            retryCount += 1
+            // `Task` here runs in the Swift concurrency pool. We sleep, then try again.
+            reconnect = Task { [weak self, retryDelay] in
+                do { try await Task.sleep(for: retryDelay) } catch { return }
+                self?.connect()
+            }
+        } else {
+            retryCount = 0
+        }
         lock.unlock()
         setAvailable(false)
 
-        guard attempts < maxRetries else {
+        if attempts < maxRetries {
+            xpcLog.info("scheduled reconnect attempt \(attempts + 1)/\(self.maxRetries)")
+        } else {
             xpcLog.error("max reconnect attempts reached — waiting for the next request")
-            return
-        }
-
-        xpcLog.info("scheduling reconnect attempt \(attempts + 1)/\(self.maxRetries)")
-
-        // `Task` here runs in the Swift concurrency pool. We sleep, then try again.
-        Task { [weak self] in
-            guard let self else { return }
-            try? await Task.sleep(for: retryDelay)
-            self.connect()
         }
     }
 

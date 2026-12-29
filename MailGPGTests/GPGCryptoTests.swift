@@ -235,9 +235,7 @@ final class GPGCryptoTests: XCTestCase {
     /// server may do on the way.
     private func encryptedTestMessage(transferEncoding: String, encode: (String) -> String) throws -> Data {
         var text = try XCTUnwrap(String(data: try encryptedTestMessage(), encoding: .utf8))
-        let begin = try XCTUnwrap(text.range(of: "-----BEGIN PGP MESSAGE-----"))
-        let end = try XCTUnwrap(text.range(of: "-----END PGP MESSAGE-----"))
-        let armor = begin.lowerBound..<end.upperBound
+        let armor = try armorRange(in: text)
         text.replaceSubrange(armor, with: encode(String(text[armor])))
         let type = try XCTUnwrap(text.range(of: "Content-Type: application/octet-stream"))
         text.insert(contentsOf: "Content-Transfer-Encoding: \(transferEncoding)\n", at: type.lowerBound)
@@ -252,6 +250,54 @@ final class GPGCryptoTests: XCTestCase {
         let (plain, status) = try decrypt(message)
         XCTAssertTrue(String(data: plain, encoding: .utf8)?.contains("Hello, MailGPG!") == true)
         guard case .encrypted = status else { return XCTFail("Expected .encrypted, got \(status)") }
+    }
+
+    /// gpg was given the version part and the reader was told the mail is damaged.
+    func testDecryptPGPMIME_encryptedPartBeforeTheVersionPart() throws {
+        let text = try XCTUnwrap(String(data: try encryptedTestMessage(), encoding: .utf8))
+        let armor = String(text[try armorRange(in: text)])
+        for type in ["encrypted; protocol=\"application/pgp-encrypted\"", "mixed"] {
+            for (encoding, body) in [("7bit", armor), ("base64", Data(armor.utf8).base64EncodedString())] {
+                let message = "From: a@example.com\nContent-Type: multipart/\(type); boundary=\"BOUND\"\n\n"
+                    + "--BOUND\nContent-Type: application/octet-stream\nContent-Transfer-Encoding: \(encoding)\n\n\(body)\n"
+                    + "--BOUND\nContent-Type: application/pgp-encrypted\n\nVersion: 1\n\n--BOUND--\n"
+                XCTAssertTrue(RawMessage.pgpContent(of: Data(message.utf8)).isEncrypted, "\(type) \(encoding)")
+                XCTAssertTrue(RawMessage.holdsOnlyCiphertext(Data(message.utf8)), "\(type) \(encoding)")
+                let (plain, status) = try decrypt(Data(message.utf8))
+                XCTAssertTrue(String(data: plain, encoding: .utf8)?.contains("Hello, MailGPG!") == true, "\(type) \(encoding)")
+                guard case .encrypted = status else { return XCTFail("Expected .encrypted, got \(status)") }
+            }
+        }
+    }
+
+    private func armorRange(in text: String) throws -> Range<String.Index> {
+        let begin = try XCTUnwrap(text.range(of: "-----BEGIN PGP MESSAGE-----"))
+        let end = try XCTUnwrap(text.range(of: "-----END PGP MESSAGE-----"))
+        return begin.lowerBound..<end.upperBound
+    }
+
+    /// A signature can carry its key. With auto-key-import in gpg.conf, reading
+    /// the mail put that key, chosen by the sender, into the keyring.
+    func testReading_doesNotImportTheKeyInASignature() throws {
+        let sender = try TempGPGHomedir()
+        let (publicKey, _, _) = try homedir.run(["--export", homedir.fingerprint])
+        _ = try sender.run(["--batch", "--import"], input: publicKey)
+        try "auto-key-import\n".write(toFile: homedir.path + "/gpg.conf", atomically: true, encoding: .utf8)
+        let text = Data("Content-Type: text/plain\n\nHello".utf8)
+        let sign = ["--batch", "--armor", "--include-key-block", "--local-user", sender.fingerprint]
+
+        let (signature, _, signCode) = try sender.run(sign + ["--detach-sign"], input: text)
+        XCTAssertEqual(signCode, 0)
+        let verified = expectation(description: "verify")
+        svc.verify(data: text, signature: signature) { _, _ in verified.fulfill() }
+        wait(for: [verified], timeout: 30)
+        XCTAssertNotEqual(try homedir.run(["--list-keys", sender.fingerprint]).2, 0, "verify imported the key")
+
+        let (armor, _, encryptCode) = try sender.run(
+            sign + ["--sign", "--encrypt", "--trust-model", "always", "--recipient", homedir.fingerprint], input: text)
+        XCTAssertEqual(encryptCode, 0)
+        _ = try decrypt(Data("From: a@example.com\n\n".utf8) + armor)
+        XCTAssertNotEqual(try homedir.run(["--list-keys", sender.fingerprint]).2, 0, "decrypt imported the key")
     }
 
     func testDecryptPGPMIME_quotedPrintableEncryptedPart() throws {
@@ -419,6 +465,24 @@ final class GPGCryptoTests: XCTestCase {
         sem.wait()
         let status = try XCTUnwrap(statusRaw.flatMap { try? xpcDecode(SecurityStatus.self, from: $0) })
         return (try XCTUnwrap(plain), status)
+    }
+
+    /// MGP-219: a zip sent as binary lost its line-break bytes.
+    func testDecryptPGPMIME_binaryFileInsideKeepsItsBytes() throws {
+        let zip = Data([0x50, 0x4B, 0x0A, 0x00, 0x0D, 0x0A, 0x0D, 0xFF, 0x0A])
+        let entity = Data(("Content-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\nContent-Type: text/plain\r\n\r\nHello\r\nBob"
+            + "\r\n--B\r\nContent-Type: application/zip\r\nContent-Transfer-Encoding: binary\r\n\r\n").utf8)
+            + zip + Data("\r\n--B--\r\n".utf8)
+        let (ciphertext, stderr, code) = try homedir.run(
+            ["--trust-model", "always", "--armor", "--encrypt", "--recipient", homedir.fingerprint], input: entity)
+        XCTAssertEqual(code, 0, "gpg encrypt failed: \(stderr)")
+        let head = "Subject: Zip\nContent-Type: multipart/encrypted; "
+            + "protocol=\"application/pgp-encrypted\"; boundary=\"BOUND\"\n\n"
+            + "--BOUND\nContent-Type: application/pgp-encrypted\n\nVersion: 1\n\n"
+            + "--BOUND\nContent-Type: application/octet-stream\n\n"
+        let (plain, _) = try decrypt(Data(head.utf8) + ciphertext + Data("\n--BOUND--\n".utf8))
+        let parts = RawMessage.bodyParts(of: svc.splitMessage(plain).body, boundary: "B")
+        XCTAssertEqual(parts.map { svc.splitMessage($0).body }, [Data("Hello\nBob".utf8), zip])
     }
 
     /// Decrypting an inline-PGP message kept only its text: `report.pdf.pgp`
@@ -1002,6 +1066,31 @@ final class GPGCryptoTests: XCTestCase {
         XCTAssertEqual(signers[0].email, homedir.email)
     }
 
+    /// MGP-211: the receiver gets the mail with CRLF, and the file as it was attached.
+    func testSignedMailWithACRLFFile_verifiesAndKeepsTheFile() throws {
+        let message = Data(("From: \(homedir.email)\nSubject: File\nContent-Type: multipart/mixed; boundary=B\n\n"
+            + "--B\nContent-Type: text/plain\n\nHello\n"
+            + "--B\nContent-Type: text/csv; name=a.csv\nContent-Disposition: attachment; filename=a.csv\n"
+            + "Content-Transfer-Encoding: quoted-printable\n\n1,2=0D\n3,4=0D\n\n--B--\n").utf8)
+        var signed: Data?
+        svc.signAndWait(data: message, signerKeyID: homedir.fingerprint) { data, error in
+            XCTAssertNil(error)
+            signed = data
+        }
+        let received = svc.normalizeLineEndings(in: try XCTUnwrap(signed), to: "\r\n")
+        let (content, signature) = try XCTUnwrap(RawMessage.signedParts(of: received))
+
+        var status: Data?
+        svc.verify(data: content, signature: signature) { data, _ in status = data }
+        guard case .signed = try xpcDecode(SecurityStatus.self, from: XCTUnwrap(status)) else {
+            return XCTFail("The signature does not verify")
+        }
+        let file = try XCTUnwrap(RawMessage.bodyParts(of: svc.splitMessage(content).body, boundary: "B").last)
+        XCTAssertEqual(RawMessage.decodedTransferData(
+            svc.splitMessage(file).body, encoding: RawMessage.headerValues("content-transfer-encoding", in: file).first),
+                       Data("1,2\r\n3,4\r\n".utf8))
+    }
+
     // MARK: - Verify (detached signature)
 
     /// MGP-168: the test key's subkey signs, but the signer is named by the
@@ -1196,7 +1285,7 @@ final class GPGCryptoTests: XCTestCase {
                 encrypted = data
             }
             if sign {
-                svc.signAndEncrypt(data: Self.testMessage, signerKeyID: fp, recipientFingerprints: [fp],
+                svc.signAndEncryptAndWait(data: Self.testMessage, signerKeyID: fp, recipientFingerprints: [fp],
                                    hiddenRecipientFingerprints: [], reply: reply)
             } else {
                 svc.encrypt(data: Self.testMessage, recipientFingerprints: [fp],
@@ -1204,7 +1293,7 @@ final class GPGCryptoTests: XCTestCase {
             }
             let sent = try XCTUnwrap(encrypted)
             var statusData: Data?
-            svc.decrypt(data: sent) { _, status, _ in statusData = status }
+            svc.decryptAndWait(data: sent) { _, status, _ in statusData = status }
             let decoded = IncomingMessage.checkSignerMatchesSender(
                 try xpcDecode(SecurityStatus.self, from: XCTUnwrap(statusData)), messageData: sent)
             let cached = OutgoingMessage.sentCopyStatus(
@@ -1242,14 +1331,14 @@ final class GPGCryptoTests: XCTestCase {
         let sentCopyKey = try XCTUnwrap(OutgoingMessage.sentCopyKey(for: sender, in: keys, preferred: nil))
 
         var encrypted: Data?
-        svc.signAndEncrypt(data: Self.testMessage, signerKeyID: signer.fingerprint,
+        svc.signAndEncryptAndWait(data: Self.testMessage, signerKeyID: signer.fingerprint,
                            recipientFingerprints: [sentCopyKey.fingerprint],
                            hiddenRecipientFingerprints: []) { data, error in
             XCTAssertNil(error, "Encrypt error: \(String(describing: error))")
             encrypted = data
         }
         var plain: Data?
-        svc.decrypt(data: try XCTUnwrap(encrypted)) { data, _, error in
+        svc.decryptAndWait(data: try XCTUnwrap(encrypted)) { data, _, error in
             XCTAssertNil(error, "Decrypt error: \(String(describing: error))")
             plain = data
         }
@@ -1390,6 +1479,18 @@ final class GPGCryptoTests: XCTestCase {
         XCTAssertTrue(reason(67_108_949).contains("GnuPG error 85"))
         XCTAssertEqual(reason(33_554_449),
                        "None of your secret keys can decrypt it. It was encrypted for: 1111222233334444.")
+    }
+
+    /// Only these run again with a prompt; the others would wait for an open one in vain.
+    func testFailedOnSecret_onlyForASecretThatIsThere() {
+        for line in ["ERROR pkdecrypt_failed 67108949", "ERROR get_passphrase 85", "FAILURE sign 67108949",
+                     "FAILURE sign-encrypt 67108949"] {
+            XCTAssertTrue(svc.failedOnSecret(status: "[GNUPG:] \(line)\n[GNUPG:] FAILURE gpg-exit 33554433"), line)
+            XCTAssertFalse(svc.failedOnSecret(status: "[GNUPG:] \(line)\n[GNUPG:] DECRYPTION_OKAY"), line)
+        }
+        for line in ["ERROR pkdecrypt_failed 33554449", "FAILURE sign 17", "FAILURE gpg-exit 33554433", "BADMDC"] {
+            XCTAssertFalse(svc.failedOnSecret(status: "[GNUPG:] \(line)"), line)
+        }
     }
 
     /// One mail, several recipients: the error of the key the user has decides,

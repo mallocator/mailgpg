@@ -177,7 +177,9 @@ extension GPGServiceImpl {
         // received mail appear blank.
         var entityData = Data(entity.utf8)
         entityData.append(body)
-        return entityData
+        // A receiver may turn the decrypted LF into CRLF, as
+        // reconstructDecryptedMessage does.
+        return RawMessage.encodingFilesAsBase64(in: entityData)
     }
 
     /// Build the first MIME body part for a multipart/signed message — the content
@@ -187,7 +189,8 @@ extension GPGServiceImpl {
     /// signature is computed over, so it has to survive a body in any charset
     /// untouched. Round-tripping it through String either lost the body
     /// entirely or re-encoded it, and a signature over re-encoded bytes does
-    /// not verify against what the recipient receives.
+    /// not verify against what the recipient receives. Only file attachments
+    /// change, before signing: `RawMessage.encodingFilesAsBase64`.
     func buildSignedPart(rawHeaders: String, body: Data) -> Data {
         let eol = lineEnding(in: rawHeaders)
         let origCT  = foldedHeaderValue("content-type", in: rawHeaders)
@@ -198,7 +201,7 @@ extension GPGServiceImpl {
         part += eol
         var partData = Data(part.utf8)
         partData.append(body)
-        return partData
+        return RawMessage.encodingFilesAsBase64(in: partData)
     }
 
     /// `micalg` names the hash the signature was made with: `micalg(fromSignStatus:)`.
@@ -547,10 +550,11 @@ extension GPGServiceImpl {
         if let ct = foldedHeaderValue("content-type", in: headers),
            ct.lowercased().contains("multipart/encrypted"),
            let boundary = headerParameters(in: ct)["boundary"] {
-            // The version part, then the encrypted part.
+            // The version part, then the encrypted part; some senders swap them.
             let parts = RawMessage.bodyParts(of: messageBody, boundary: boundary)
             if parts.count >= 2 {
-                let encPart = parts[1]
+                let isSwapped = RawMessage.isVersionPart(parts[1]) && !RawMessage.isVersionPart(parts[0])
+                let encPart = parts[isSwapped ? 0 : 1]
                 // A part without headers starts with the blank line; the
                 // armour's own blank line after BEGIN does not end headers.
                 for blankLine in ["\n", "\r\n"] where encPart.starts(with: Data(blankLine.utf8)) {
@@ -595,16 +599,13 @@ extension GPGServiceImpl {
         return data
     }
 
-    /// The encrypted part of PGP/MIME, headers included: the first one after the
-    /// version part that holds an OpenPGP message. Nil when `entity` is not a
-    /// multipart with those two. The multipart's own type does not count.
+    /// `RawMessage.ciphertextPart` of a multipart, whose own type does not count.
+    /// Nil when `entity` is not a multipart with the version and encrypted parts.
     private func pgpMIMECiphertextPart(in entity: Data) -> Data? {
         guard let contentType = RawMessage.contentType(of: entity), RawMessage.mediaType(of: contentType).hasPrefix("multipart/"),
               let boundary = RawMessage.parameter("boundary", in: contentType), !boundary.isEmpty,
               let headersEnd = RawMessage.endOfHeaders(in: entity) else { return nil }
-        let parts = RawMessage.bodyParts(of: entity[headersEnd.upperBound...], boundary: boundary)
-        guard let version = parts.firstIndex(where: RawMessage.isVersionPart) else { return nil }
-        return parts[(version + 1)...].first(where: RawMessage.holdsCiphertext)
+        return RawMessage.ciphertextPart(in: RawMessage.bodyParts(of: entity[headersEnd.upperBound...], boundary: boundary))
     }
 
     /// The attachments of an inline-PGP message that are encrypted on their
@@ -759,7 +760,7 @@ extension GPGServiceImpl {
         // treat as text; the body is whatever charset the sender declared, and
         // round-tripping it through String would corrupt it even when it did
         // not lose it outright.
-        var bodyData = plaintext
+        var entityBody: Data?
 
         // Check whether the decrypted content is itself a complete MIME entity.
         // Its headers end at the first blank line, CRLF or LF: an entity with
@@ -774,7 +775,8 @@ extension GPGServiceImpl {
                 }
                 innerFields = contentFields(in: innerHeaders)
                 subject = foldedHeaderValue("subject", in: innerHeaders)
-                bodyData = Data(plaintext[separator.upperBound...])
+                let entity = RawMessage.normalizingLineEndings(in: plaintext) { normalizeLineEndings(in: $0, to: eol) }
+                entityBody = splitMessage(entity).body
                 log.info("decrypt: inner MIME entity detected")
             }
         }
@@ -801,7 +803,8 @@ extension GPGServiceImpl {
         // the reconstructed message has consistent endings. A mismatch (e.g. LF outer
         // headers + CRLF body from GPG output) lets splitMessage() find a \r\n\r\n
         // inside the quoted body when a reply is composed, corrupting the header split.
-        let normalizedBody = normalizeLineEndings(in: bodyData, to: eol)
+        // Binary files in a MIME entity keep their bytes.
+        let normalizedBody = entityBody ?? normalizeLineEndings(in: plaintext, to: eol)
 
         var fullMessage = Data((headers + eol + eol).utf8)
         fullMessage.append(normalizedBody)

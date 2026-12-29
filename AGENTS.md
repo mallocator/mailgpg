@@ -7,7 +7,7 @@ GnuPG over XPC. README.md lists what the fork changes; SETUP.md the remaining fi
 - Setup once per clone: `brew install gnupg pinentry-mac swiftlint jscpd`.
 - Check (the hook runs it): `swiftlint lint --strict` from the repo root (the test folders' nested configs only
   merge from there).
-- Dead code and duplication (gate.json): jscpd per commit (`.jscpd.json`, threshold today's 0.5%); `swiftlint analyze`
+- Dead code and duplication (gate.json): jscpd per commit (`.jscpd.json`, threshold today's 0.2%); `swiftlint analyze`
   over a fresh build log per push, against `.swiftlint-baseline`. Both baselines only shrink: lower them after a fix,
   never to let a finding in.
 - Full suite (CI): `xcodebuild test -project MailGPG.xcodeproj -scheme MailGPG -destination 'platform=macOS'

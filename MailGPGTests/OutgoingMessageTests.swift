@@ -59,13 +59,13 @@ final class OutgoingMessageTests: XCTestCase {
 
     private func secretKey(_ fingerprint: String, emails: [String] = ["me@example.com"],
                            created: TimeInterval = 0, expires: TimeInterval? = nil,
-                           revoked: Bool = false, canEncrypt: Bool = true,
+                           revoked: Bool = false, canEncrypt: Bool = true, canDecrypt: Bool = true,
                            signing: KeyInfo.Signing = .available) -> KeyInfo {
         KeyInfo(fingerprint: fingerprint, keyID: String(fingerprint.suffix(8)),
                 email: emails.first ?? "", name: "", trustLevel: .ultimate, validity: .ultimate,
                 hasSecretKey: true, expiresAt: expires.map { now.addingTimeInterval($0) },
                 createdAt: now.addingTimeInterval(created), isRevoked: revoked, emails: emails,
-                canEncrypt: canEncrypt, signing: signing)
+                canEncrypt: canEncrypt, canDecrypt: canDecrypt, signing: signing)
     }
 
     private func signer(_ keys: [KeyInfo], preferred: String? = nil) -> String? {
@@ -182,9 +182,25 @@ final class OutgoingMessageTests: XCTestCase {
     }
 
     func testNoSentCopyKeyErrorNamesTheReason() {
-        let error = OutgoingMessage.noSentCopyKeyError()
-        XCTAssertEqual(error.code, 8)
-        XCTAssertTrue(error.localizedDescription.hasPrefix("None of your own keys can encrypt"))
+        let signOnly = secretKey("SIGNONLY", canEncrypt: false)
+        let offline = secretKey("OFFLINE", canDecrypt: false)
+        let expired = secretKey("EXPIRED", expires: -1, canDecrypt: false)
+        for (keys, reason) in [([], "None of your own keys can encrypt"),
+                               ([signOnly, expired], "None of your own keys can encrypt"),
+                               ([signOnly, offline], "The secret half of your encryption subkey is not on this Mac")] {
+            XCTAssertNil(sentCopyKey(keys))
+            let error = OutgoingMessage.noSentCopyKeyError(in: keys, at: now)
+            XCTAssertEqual(error.code, 8)
+            XCTAssertTrue(error.localizedDescription.hasPrefix(reason), error.localizedDescription)
+        }
+    }
+
+    /// MGP-212
+    func testSentCopySkipsAKeyThatCannotDecryptHere() {
+        let offline = secretKey("OFFLINE", created: -1, canDecrypt: false)
+        let other = secretKey("OTHER", emails: ["work@example.com"], created: -10)
+        XCTAssertEqual(sentCopyKey([offline, other], preferred: "OFFLINE"), "OTHER")
+        XCTAssertEqual(sentCopyKey([offline, other, secretKey("MINE", created: -100)], preferred: "OFFLINE"), "MINE")
     }
 
     // MARK: - Missing message data

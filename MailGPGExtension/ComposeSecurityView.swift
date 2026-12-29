@@ -91,7 +91,7 @@ final class ComposeSessionState: ObservableObject, @unchecked Sendable {
     /// Per-recipient key availability. Keyed by email address (lowercased).
     @Published var recipientKeyStatus: [String: RecipientKeyStatus] = [:]
     /// The `KeyInfo` for each recipient that has a key. Keyed by email address (lowercased).
-    /// Used by `MessageSecurityHandler` to get fingerprints for encryption.
+    /// For display: `MessageSecurityHandler` takes the keys to encrypt to from the keyring at Send.
     @Published var recipientKeys: [String: KeyInfo] = [:]
     /// Prepared Autocrypt header value for this compose session, or nil when
     /// the feature is off or the sender has no usable key. Computed when the
@@ -359,9 +359,11 @@ private struct PGPOptionsToggles: View {
 
     private static let knownOnlyHelp = """
         Signing and encryption are offered only for people who have sent you PGP \
-        mail, who publish a key through Web Key Directory, or who you have \
-        encrypted to before. Stops signed mail reaching clients that show it as a \
-        cryptic attachment, and stops encryption to keys nobody has used in years.
+        mail, who publish a key through Web Key Directory, who you have encrypted \
+        to before, or whose key you verified in Manage Keys. With "Attach my key" \
+        on, an Autocrypt header in their mail counts too. Stops signed mail \
+        reaching clients that show it as a cryptic attachment, and stops \
+        encryption to keys nobody has used in years.
         """
 
     private static let autocryptHelp = """

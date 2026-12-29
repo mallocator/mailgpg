@@ -351,6 +351,10 @@ extension GPGServiceImpl {
     }
 
     func lsignKey(fingerprint: String, reply: @escaping (Error?) -> Void) {
+        answerWithPrompt { self.lsignKeyNow(fingerprint: fingerprint, reply: reply) }
+    }
+
+    private func lsignKeyNow(fingerprint: String, reply: (Error?) -> Void) {
         do {
             let fingerprint = try validatedKeyIdentifier(fingerprint, fieldName: "fingerprint", allowShort: false)
             // --lsign-key asks which user IDs to sign once some already are, which

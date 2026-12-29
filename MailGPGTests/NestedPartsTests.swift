@@ -37,7 +37,7 @@ final class NestedPartsTests: XCTestCase {
         let path = homedir.path
         return await onDispatchQueue {
             var result: (Data?, String?)
-            GPGServiceImpl(gnupgHome: path).decrypt(data: message) { result = ($0, $2?.localizedDescription) }
+            GPGServiceImpl(gnupgHome: path).decryptAndWait(data: message) { result = ($0, $2?.localizedDescription) }
             return result
         }
     }

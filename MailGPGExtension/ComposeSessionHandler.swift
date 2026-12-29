@@ -26,12 +26,15 @@ nonisolated final class ComposeSessionHandler: NSObject, MEComposeSessionHandler
     var listPublicKeys: @Sendable () async throws -> [KeyInfo] = { try await GPGService.shared.listPublicKeys() }
     /// Tests replace this, so they neither read nor write the user's pins.
     var correspondents = GPGService.shared.correspondents
+    /// Tests replace this, so they neither read nor write the user's drafts.
+    var drafts = DraftEncryption.shared
 
     // MARK: - Session lifecycle
 
     func mailComposeSessionDidBegin(_ session: MEComposeSession) {
         log.info("compose session began")
         let state = ComposeStateStore.shared.register(session)
+        drafts.opened(session)
         prepareAutocryptHeader(for: session, state: state)
     }
 
@@ -71,6 +74,7 @@ nonisolated final class ComposeSessionHandler: NSObject, MEComposeSessionHandler
     func mailComposeSessionDidEnd(_ session: MEComposeSession) {
         log.info("compose session ended")
         ComposeStateStore.shared.remove(session.sessionID)
+        drafts.closed(session)
         // Closing one compose window used to discard every cached decoded
         // message, so reading mail after writing any meant decrypting it all
         // again. Only drop the caches once no compose window is left, which is
@@ -104,7 +108,7 @@ nonisolated final class ComposeSessionHandler: NSObject, MEComposeSessionHandler
             localKeysByEmail = [:]
         } else {
             do {
-                localKeysByEmail = localKeys(for: addresses.map(\.bareAddress), in: try await listPublicKeys())
+                localKeysByEmail = correspondents.localKeys(for: addresses.map(\.bareAddress), in: try await listPublicKeys())
             } catch {
                 for address in addresses {
                     let email = address.bareAddress
@@ -161,19 +165,6 @@ nonisolated final class ComposeSessionHandler: NSObject, MEComposeSessionHandler
         return annotations
     }
 
-    /// The key per address out of a full listing, chosen as the helper's
-    /// `lookupKey` does: one that can encrypt, else the pinned key if it was
-    /// revoked, to say so rather than that there is no key.
-    private func localKeys(for emails: [String], in listing: [KeyInfo]) -> [String: KeyInfo] {
-        var keys = KeyInfo.keysByAddress(listing.filter { $0.isUsable() && $0.canEncrypt },
-                                         pinned: correspondents.pinnedFingerprint(for:))
-        for email in emails where keys[email] == nil {
-            guard let pinned = correspondents.pinnedFingerprint(for: email) else { continue }
-            keys[email] = listing.first { $0.fingerprint == pinned && $0.isRevoked }
-        }
-        return keys
-    }
-
     /// Hand a lookup's result to its window and to the offer policy.
     private func publish(_ status: [String: RecipientKeyStatus], keys: [String: KeyInfo],
                          to state: ComposeSessionState) async {
@@ -215,6 +206,6 @@ nonisolated final class ComposeSessionHandler: NSObject, MEComposeSessionHandler
     // MARK: - Send gate
 
     func allowMessageSendForSession(_ session: MEComposeSession, completion: @escaping (Error?) -> Void) {
-        completion(nil)
+        completion(drafts.sendRefusal(for: session))
     }
 }

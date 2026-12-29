@@ -314,6 +314,7 @@ final class IncomingMessageTests: XCTestCase {
         let forwarded = "Content-Type: message/rfc822\r\n\r\nSubject: Fwd\r\n\r\n\(Self.armor)"
 
         XCTAssertTrue(only("mixed", [version, file]))
+        XCTAssertTrue(only("mixed", [file, version]))
         XCTAssertTrue(only("mixed", [text, version, file, blankHTML]))
         XCTAssertTrue(only("mixed", [multipart("alternative", [text, blankHTML]), version, file]))
         XCTAssertTrue(only("mixed", [multipart("encrypted", [version, file]), text]))
@@ -329,6 +330,7 @@ final class IncomingMessageTests: XCTestCase {
         }
         XCTAssertFalse(only("mixed", [version, text + "See below:\r\n" + Self.armor]))
         XCTAssertFalse(only("mixed", [version, forwarded]))
+        XCTAssertFalse(only("mixed", [forwarded, version]))
         XCTAssertFalse(only("alternative", [block, html + "<p>See below:</p><pre>\(Self.armor)</pre>"]))
         XCTAssertFalse(only("alternative", [text + "Hello", htmlBlock]))
         XCTAssertFalse(only("mixed", [text, file]), "an encrypted attachment without the version part")
